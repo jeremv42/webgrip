@@ -8,6 +8,7 @@ use crate::drivers::{default_driver, Driver};
 use crate::error::Error;
 use crate::js;
 use crate::sql::{is_pageable, split_sql};
+use crate::tunnel;
 use crate::types::*;
 use crate::vault::{is_sealed, seal, unseal};
 use axum::body::Bytes;
@@ -165,23 +166,58 @@ fn q<'a>(query: &'a HashMap<String, String>, k: &str) -> Option<&'a str> {
     query.get(k).map(String::as_str).filter(|s| !s.is_empty())
 }
 
+// The connection as the API returns it: no password, only whether there is one (the database's and the SSH's)
 pub fn public_conn(c: &ConnectionConfig) -> Value {
     let mut v = serde_json::to_value(c).unwrap();
     let m = v.as_object_mut().unwrap();
     m.remove("password");
     m.insert("hasPassword".into(), (!c.password.is_empty()).into());
+    if let (Some(ssh), Some(ssh_obj)) = (&c.ssh, m.get_mut("ssh").and_then(Value::as_object_mut)) {
+        ssh_obj.remove("password");
+        ssh_obj.insert("hasPassword".into(), (!ssh.password.is_empty()).into());
+    }
     v
 }
 
-// the stored password, unless the form brings a new one
-fn password_of(body: &Value, prev: Option<&ConnectionConfig>) -> String {
-    if let Some(p) = str_of(body, "password") {
+// the stored password, unless the form brings a new one (`keepPassword` on the form, for a stored connection)
+fn secret_of(form: &Value, key: &str, keep: bool, stored: Option<&str>) -> String {
+    if let Some(p) = str_of(form, key) {
         return p.to_string();
     }
-    if js::truthy(body.get("keepPassword")) {
-        return prev.map(|p| p.password.clone()).unwrap_or_default();
+    if keep {
+        return stored.unwrap_or_default().to_string();
     }
     String::new()
+}
+
+fn password_of(body: &Value, prev: Option<&ConnectionConfig>) -> String {
+    secret_of(body, "password", js::truthy(body.get("keepPassword")), prev.map(|p| p.password.as_str()))
+}
+
+// The TLS options of the form: a missing one is off, an unknown mode is an error (never a silent downgrade)
+fn tls_of(body: &Value) -> Result<Tls, Error> {
+    match body.get("tls").filter(|v| v.is_object()) {
+        None => Ok(Tls::default()),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| Error::new("Unknown TLS mode")),
+    }
+}
+
+// The SSH tunnel of the form (null: none). The stored password and host key are kept unless the form changes them.
+fn ssh_of(body: &Value, prev: Option<&Ssh>) -> Result<Option<Ssh>, Error> {
+    let Some(v) = body.get("ssh").filter(|v| v.is_object()) else { return Ok(None) };
+    let stored = prev.map(|p| p.password.as_str());
+    Ok(Some(Ssh {
+        host: str_of(v, "host").unwrap_or("").to_string(),
+        port: port_of(v),
+        user: str_of(v, "user").unwrap_or("").to_string(),
+        auth: match v.get("auth") {
+            None => SshAuth::default(),
+            Some(a) => serde_json::from_value(a.clone()).map_err(|_| Error::new("Unknown SSH authentication"))?,
+        },
+        password: secret_of(v, "password", js::truthy(v.get("keepPassword")), stored),
+        key_file: str_of(v, "keyFile").unwrap_or("").to_string(),
+        host_key: str_of(v, "hostKey").unwrap_or("").to_string(),
+    }))
 }
 
 fn port_of(body: &Value) -> Option<u32> {
@@ -190,10 +226,10 @@ fn port_of(body: &Value) -> Option<u32> {
 }
 
 fn dialect_of(body: &Value) -> Dialect {
-    if body.get("type").and_then(Value::as_str) == Some("mariadb") {
-        Dialect::Mariadb
-    } else {
-        Dialect::Postgres
+    match body.get("type").and_then(Value::as_str) {
+        Some("mariadb") => Dialect::Mariadb,
+        Some("sqlite") => Dialect::Sqlite,
+        _ => Dialect::Postgres,
     }
 }
 
@@ -304,16 +340,21 @@ async fn save_connection(State(s): State<Shared>, body: Bytes) -> ApiResult {
     let body = body_json(&body);
     let id = str_of(&body, "id");
     let prev = id.and_then(|id| s.connections.read().unwrap().iter().find(|c| c.id == id).cloned());
+    let kind = dialect_of(&body);
     let user = str_of(&body, "user").unwrap_or("").to_string();
     let host = str_of(&body, "host").unwrap_or("localhost").to_string();
+    let database = str_of(&body, "database").unwrap_or("").to_string();
+    // SQLite: the file is the connection, the server options do not apply
+    let file_only = kind == Dialect::Sqlite;
     let cfg = ConnectionConfig {
         id: prev.as_ref().map_or_else(|| uuid::Uuid::new_v4().to_string(), |p| p.id.clone()),
-        name: str_of(&body, "name").map_or_else(|| format!("{user}@{host}"), str::to_string),
-        kind: dialect_of(&body),
+        name: str_of(&body, "name").map_or_else(|| if file_only { database.clone() } else { format!("{user}@{host}") }, str::to_string),
+        kind,
         port: port_of(&body),
-        password: password_of(&body, prev.as_ref()),
-        database: str_of(&body, "database").unwrap_or("").to_string(),
-        ssl: js::truthy(body.get("ssl")),
+        password: if file_only { String::new() } else { password_of(&body, prev.as_ref()) },
+        database,
+        tls: if file_only { Tls::default() } else { tls_of(&body)? },
+        ssh: if file_only { None } else { ssh_of(&body, prev.as_ref().and_then(|p| p.ssh.as_ref()))? },
         host,
         user,
     };
@@ -339,22 +380,38 @@ async fn delete_connection(State(s): State<Shared>, Path(id): Path<String>) -> A
     ok(json!({ "ok": true }))
 }
 
+// Tests the connection as the form gives it. Through an SSH tunnel, the server's key is checked first: a key not yet
+// saved is accepted here and returned as `hostKey`, which the form then saves (the tunnel refuses a key it does not know).
 async fn test_connection(State(s): State<Shared>, body: Bytes) -> ApiResult {
     let body = body_json(&body);
     let prev = str_of(&body, "id").and_then(|id| s.connections.read().unwrap().iter().find(|c| c.id == id).cloned());
-    let password = password_of(&body, prev.as_ref());
+    let kind = dialect_of(&body);
+    let file_only = kind == Dialect::Sqlite;
+    let password = if file_only { String::new() } else { password_of(&body, prev.as_ref()) };
+    let mut ssh = if file_only { None } else { ssh_of(&body, prev.as_ref().and_then(|p| p.ssh.as_ref()))? };
+    let mut host_key = None;
+    if let Some(ssh) = ssh.as_mut() {
+        let fingerprint = tunnel::probe(ssh).await?;
+        ssh.host_key = fingerprint.clone();
+        host_key = Some(fingerprint);
+    }
     let d = (s.make_driver)(&DriverConfig {
-        kind: dialect_of(&body),
+        kind,
         host: Some(str_of(&body, "host").unwrap_or("localhost").to_string()),
         port: port_of(&body),
         user: body.get("user").and_then(Value::as_str).map(str::to_string),
         password: (!password.is_empty()).then_some(password),
         database: body.get("database").and_then(Value::as_str).filter(|d| !d.is_empty()).map(str::to_string),
-        ssl: js::truthy(body.get("ssl")),
+        tls: if file_only { Tls::default() } else { tls_of(&body)? },
+        ssh,
     });
     let r = d.test().await;
     d.close().await;
-    ok(json!({ "version": r? }))
+    let mut out = json!({ "version": r? });
+    if let Some(key) = host_key {
+        out["hostKey"] = key.into();
+    }
+    ok(out)
 }
 
 type Q = Query<HashMap<String, String>>;
@@ -399,7 +456,7 @@ async fn query(State(s): State<Shared>, Path(id): Path<String>, body: Bytes) -> 
     };
     let max_rows = js::num_or(body.get("maxRows"), 500.0).clamp(1.0, 100_000.0) as usize;
     let sql = body.get("sql").and_then(Value::as_str).unwrap_or("");
-    let statements = split_sql(sql, if d.has_schemas() { Dialect::Postgres } else { Dialect::Mariadb });
+    let statements = split_sql(sql, d.dialect());
     if statements.is_empty() {
         return ok(json!({ "results": [] }));
     }

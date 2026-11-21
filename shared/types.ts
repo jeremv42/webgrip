@@ -1,7 +1,26 @@
 // Types shared by the API (server/) and the SPA (client/): what travels as JSON between them.
 
-export type Dialect = 'postgres' | 'mariadb'
+export type Dialect = 'postgres' | 'mariadb' | 'sqlite'
 
+// TLS to the database: `require` encrypts without checking the certificate, `verify-full` checks it (CA file, else the
+// public roots) and the host name. File paths are read on the server.
+export type TlsMode = 'off' | 'require' | 'verify-full'
+export interface TlsConfig {
+  mode: TlsMode
+  caFile: string
+  certFile: string
+  keyFile: string
+}
+// An SSH tunnel to the database: `hostKey` is the server's key (SHA256 fingerprint), saved once tested
+export interface SshConfig {
+  host: string
+  port?: number
+  user: string
+  auth: 'password' | 'key' | 'agent'
+  password: string
+  keyFile: string
+  hostKey: string
+}
 export interface ConnectionConfig {
   id: string
   name: string
@@ -11,11 +30,16 @@ export interface ConnectionConfig {
   user: string
   password: string
   database: string
-  ssl: boolean
+  tls: TlsConfig
+  ssh: SshConfig | null
 }
 
 // What the API returns: never the password
-export type PublicConnection = Omit<ConnectionConfig, 'password'> & { hasPassword: boolean }
+// The SSH password is never returned either: `hasPassword` tells whether it is saved
+export type PublicConnection = Omit<ConnectionConfig, 'password' | 'ssh'> & {
+  hasPassword: boolean
+  ssh: (Omit<SshConfig, 'password'> & { hasPassword: boolean }) | null
+}
 
 // Body of POST /connections and /connections/test (the connection dialog's form)
 export interface ConnectionForm {
@@ -27,11 +51,18 @@ export interface ConnectionForm {
   user?: string
   password?: string
   database?: string
-  ssl?: boolean
+  tls?: Partial<TlsConfig>
+  // null: no tunnel
+  ssh?: (Partial<Omit<SshConfig, 'port'>> & { port?: string | number; keepPassword?: boolean }) | null
   // empty password on edit = keep the stored one
   keepPassword?: boolean
 }
 
+// Result of a connection test: `hostKey` when it went through an SSH tunnel (the key to save)
+export interface ConnectionTest {
+  version: string
+  hostKey?: string
+}
 export interface ConnectionInfo {
   hasSchemas: boolean
   databases: string[]

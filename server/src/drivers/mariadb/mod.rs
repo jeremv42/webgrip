@@ -10,11 +10,13 @@ use crate::drivers::edit::{check_updated, edit_target_of, update_of, ColumnSourc
 use crate::drivers::{ms_since, statement_json, Busy, Db, Driver, EXPLORE_TIMEOUT_MS};
 use crate::error::{Error, Result};
 use crate::sql::is_pageable;
+use crate::tls;
+use crate::tunnel::Route;
 use crate::types::*;
 use async_trait::async_trait;
 use mysql_async::consts::StatusFlags;
 use mysql_async::prelude::Queryable;
-use mysql_async::{Column, Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts, Row, SslOpts, Value as MyValue};
+use mysql_async::{Column, Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts, Row, Value as MyValue};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -206,23 +208,27 @@ struct Session {
 
 pub struct MariadbDriver {
     cfg: DriverConfig,
-    meta: Pool,
+    route: Route,
+    // the metadata pool, opened on first use (its address depends on the tunnel)
+    meta: OnceCell<Pool>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     flavor: OnceCell<bool>, // true for MariaDB, false for MySQL
 }
 
-fn opts(cfg: &DriverConfig, database: Option<&str>) -> OptsBuilder {
+// The connection options to `database`: `addr`:`port` is where the TCP connection goes (the tunnel's end, if any)
+fn opts(cfg: &DriverConfig, database: Option<&str>, addr: &str, port: u16) -> Result<OptsBuilder> {
+    let host = cfg.host.clone().unwrap_or_else(|| "localhost".into());
     let mut o = OptsBuilder::default()
-        .ip_or_hostname(cfg.host.clone().unwrap_or_else(|| "localhost".into()))
-        .tcp_port(cfg.port.filter(|p| *p > 0 && *p < 65536).map_or(3306, |p| p as u16))
+        .ip_or_hostname(addr.to_string())
+        .tcp_port(port)
         .user(cfg.user.clone())
         .pass(cfg.password.clone())
         .db_name(database.filter(|d| !d.is_empty()).map(str::to_string))
         .prefer_socket(false);
-    if cfg.ssl {
-        o = o.ssl_opts(SslOpts::default().with_danger_accept_invalid_certs(true).with_danger_skip_domain_validation(true));
+    if let Some(ssl) = tls::mysql(&cfg.tls, &host)? {
+        o = o.ssl_opts(ssl);
     }
-    o
+    Ok(o)
 }
 
 async fn connect(o: OptsBuilder) -> Result<Conn> {
@@ -323,13 +329,30 @@ fn kind_of(table_type: &str) -> TableKind {
 
 impl MariadbDriver {
     pub fn new(cfg: DriverConfig) -> Self {
-        let pool_opts = PoolOpts::default().with_constraints(PoolConstraints::new(0, 3).unwrap());
-        let meta = Pool::new(opts(&cfg, cfg.database.as_deref()).pool_opts(pool_opts));
-        MariadbDriver { cfg, meta, sessions: Default::default(), flavor: OnceCell::new() }
+        let route = Route::new(cfg.ssh.clone());
+        MariadbDriver { cfg, route, meta: OnceCell::new(), sessions: Default::default(), flavor: OnceCell::new() }
+    }
+
+    // The connection options to `database`, through the tunnel when there is one
+    async fn opts(&self, database: Option<&str>) -> Result<OptsBuilder> {
+        let host = self.cfg.host.clone().unwrap_or_else(|| "localhost".into());
+        let port = self.cfg.port.filter(|p| *p > 0 && *p < 65536).map_or(3306, |p| p as u16);
+        let (addr, port) = self.route.endpoint(&host, port).await?;
+        opts(&self.cfg, database, &addr, port)
+    }
+
+    async fn meta_pool(&self) -> Result<&Pool> {
+        self.meta
+            .get_or_try_init(|| async {
+                let pool_opts = PoolOpts::default().with_constraints(PoolConstraints::new(0, 3).unwrap());
+                Ok(Pool::new(self.opts(self.cfg.database.as_deref()).await?.pool_opts(pool_opts)))
+            })
+            .await
     }
 
     async fn meta_conn(&self) -> Result<Conn> {
-        match tokio::time::timeout(Duration::from_secs(10), self.meta.get_conn()).await {
+        let pool = self.meta_pool().await?;
+        match tokio::time::timeout(Duration::from_secs(10), pool.get_conn()).await {
             Ok(r) => r.map_err(my_err),
             Err(_) => Err(Error::fatal("connect ETIMEDOUT")),
         }
@@ -353,7 +376,7 @@ impl MariadbDriver {
             return Ok(s.clone());
         }
         let database = db.filter(|d| !d.is_empty()).or(self.cfg.database.as_deref());
-        let c = connect(opts(&self.cfg, database)).await?;
+        let c = connect(self.opts(database).await?).await?;
         let s = Arc::new(Session { id: c.id(), conn: Mutex::new(Some(c)), busy: AtomicBool::new(false) });
         sessions.insert(key, s.clone());
         Ok(s)
@@ -533,6 +556,10 @@ impl MariadbDriver {
 
 #[async_trait]
 impl Driver for MariadbDriver {
+    fn dialect(&self) -> Dialect {
+        Dialect::Mariadb
+    }
+
     fn has_schemas(&self) -> bool {
         false
     }
@@ -800,7 +827,7 @@ impl Driver for MariadbDriver {
     async fn explore(&self, db: Db<'_>, _schema: Db<'_>, sql: &str, max_rows: usize) -> Result<ExploreResult> {
         let mariadb = self.is_mariadb().await?;
         let database = db.filter(|d| !d.is_empty()).or(self.cfg.database.as_deref());
-        let mut conn = connect(opts(&self.cfg, database)).await?;
+        let mut conn = connect(self.opts(database).await?).await?;
         let result = async {
             conn.query_drop(if mariadb {
                 format!("set session max_statement_time = {}", EXPLORE_TIMEOUT_MS / 1000)
@@ -836,7 +863,9 @@ impl Driver for MariadbDriver {
                 }
             }
         }
-        let _ = self.meta.clone().disconnect().await;
+        if let Some(meta) = self.meta.get() {
+            let _ = meta.clone().disconnect().await;
+        }
     }
 }
 

@@ -36,8 +36,11 @@ impl Fake {
 
 #[async_trait]
 impl Driver for Fake {
+    fn dialect(&self) -> Dialect {
+        self.cfg.kind
+    }
     fn has_schemas(&self) -> bool {
-        self.cfg.kind != Dialect::Mariadb
+        self.cfg.kind == Dialect::Postgres
     }
     async fn test(&self) -> Result<String> {
         if self.fail_test {
@@ -224,7 +227,7 @@ async fn saves_a_connection_with_defaults_and_never_returns_its_password() {
     let api = start(Setup::default()).await;
     let c = api.save_conn(json!({ "user": "bob", "password": "secret", "port": "6543" })).await;
     assert!(c["id"].is_string());
-    let mut want = json!({ "name": "bob@localhost", "type": "postgres", "host": "localhost", "port": 6543, "user": "bob", "database": "", "ssl": false, "hasPassword": true });
+    let mut want = json!({ "name": "bob@localhost", "type": "postgres", "host": "localhost", "port": 6543, "user": "bob", "database": "", "tls": { "mode": "off", "caFile": "", "certFile": "", "keyFile": "" }, "ssh": null, "hasPassword": true });
     want["id"] = c["id"].clone();
     assert_eq!(c, want);
     assert_eq!(api.get("/connections").await.1, json!([c]));
@@ -275,10 +278,13 @@ async fn encrypts_a_plain_text_connections_file_written_by_an_older_version() {
     std::fs::write(dir.path().join("data/connections.json"), plain.to_string()).unwrap();
     let api = start_in(dir.path(), Setup::default()).await.unwrap();
     assert!(!std::fs::read_to_string(&api.data_file).unwrap().contains("\"p\""));
-    assert_eq!(api.stored(), plain);
+    // rewritten encrypted, in the current format (the stored TLS and SSH options are the defaults)
+    let rewritten = json!([{ "id": "x", "name": "old", "type": "postgres", "host": "h", "user": "u", "password": "p", "database": "",
+        "tls": { "mode": "off", "caFile": "", "certFile": "", "keyFile": "" }, "ssh": null }]);
+    assert_eq!(api.stored(), rewritten);
     #[cfg(unix)]
     assert_eq!(mode(&api.data_file), 0o600);
-    let mut public = plain[0].clone();
+    let mut public = rewritten[0].clone();
     public.as_object_mut().unwrap().remove("password");
     public["hasPassword"] = true.into();
     assert_eq!(api.get("/connections").await.1, json!([public]));

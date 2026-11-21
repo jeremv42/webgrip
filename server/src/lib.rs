@@ -12,6 +12,8 @@ pub mod drivers;
 pub mod error;
 pub mod js;
 pub mod sql;
+pub mod tls;
+pub mod tunnel;
 pub mod types;
 pub mod vault;
 

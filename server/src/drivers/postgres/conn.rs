@@ -4,13 +4,13 @@
 // cell editing, notices, the transaction status and the backend pid (to cancel a query).
 
 use crate::error::{Error, Result};
+use crate::types::Tls;
 use bytes::BytesMut;
 use fallible_iterator::FallibleIterator;
 use postgres_protocol::authentication::sasl::{ChannelBinding, ScramSha256};
 use postgres_protocol::message::backend::{ErrorFields, Message};
 use postgres_protocol::message::frontend;
 use postgres_protocol::IsNull;
-use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -47,12 +47,15 @@ impl QueryResult {
 }
 
 pub struct Config {
+    // the name the server is checked against (TLS)
     pub host: String,
+    // where the TCP connection goes: the server, or the tunnel's local end
+    pub addr: String,
     pub port: u16,
     pub user: String,
     pub password: Option<String>,
     pub database: String,
-    pub ssl: bool,
+    pub tls: Tls,
 }
 
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send + Sync {}
@@ -109,53 +112,6 @@ fn proto(msg: &str) -> Error {
     Error::fatal(format!("PostgreSQL protocol error: {msg}"))
 }
 
-// TLS without certificate checks, as the first version did (rejectUnauthorized: false)
-#[derive(Debug)]
-struct AcceptAll(Arc<rustls::crypto::CryptoProvider>);
-
-impl rustls::client::danger::ServerCertVerifier for AcceptAll {
-    fn verify_server_cert(
-        &self,
-        _: &rustls::pki_types::CertificateDer<'_>,
-        _: &[rustls::pki_types::CertificateDer<'_>],
-        _: &rustls::pki_types::ServerName<'_>,
-        _: &[u8],
-        _: rustls::pki_types::UnixTime,
-    ) -> std::result::Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        Ok(rustls::client::danger::ServerCertVerified::assertion())
-    }
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
-    }
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
-    }
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-}
-
-static TLS: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .expect("TLS versions")
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AcceptAll(provider)))
-        .with_no_client_auth();
-    Arc::new(config)
-});
-
 impl PgConn {
     pub async fn connect(cfg: &Config) -> Result<PgConn> {
         match tokio::time::timeout(Duration::from_secs(10), Self::connect_inner(cfg)).await {
@@ -165,9 +121,9 @@ impl PgConn {
     }
 
     async fn connect_inner(cfg: &Config) -> Result<PgConn> {
-        let tcp = TcpStream::connect((cfg.host.as_str(), cfg.port)).await?;
+        let tcp = TcpStream::connect((cfg.addr.as_str(), cfg.port)).await?;
         let _ = tcp.set_nodelay(true);
-        let stream: Box<dyn Stream> = if cfg.ssl {
+        let stream: Box<dyn Stream> = if let Some(tls) = crate::tls::postgres(&cfg.tls)? {
             let mut tcp = tcp;
             let mut b = BytesMut::new();
             frontend::ssl_request(&mut b);
@@ -179,8 +135,8 @@ impl PgConn {
             }
             let name = rustls::pki_types::ServerName::try_from(cfg.host.clone())
                 .unwrap_or_else(|_| rustls::pki_types::ServerName::try_from("localhost").unwrap());
-            let tls = tokio_rustls::TlsConnector::from(TLS.clone()).connect(name, tcp).await?;
-            Box::new(tls)
+            let stream = tokio_rustls::TlsConnector::from(tls).connect(name, tcp).await?;
+            Box::new(stream)
         } else {
             Box::new(tcp)
         };

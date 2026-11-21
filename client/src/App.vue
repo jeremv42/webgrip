@@ -9,7 +9,7 @@
             item-title="name"
             item-value="id"
             placeholder="Connection"
-            :prepend-inner-icon="conn?.type === 'mariadb' ? 'mdi-dolphin' : 'mdi-elephant'"
+            :prepend-inner-icon="conn?.type === 'sqlite' ? 'mdi-database' : conn?.type === 'mariadb' ? 'mdi-dolphin' : 'mdi-elephant'"
           >
             <template #item="{ props: p, item }">
               <v-list-item v-bind="p" :subtitle="`${item.type} · ${item.user}@${item.host}`" />

@@ -22,7 +22,7 @@ fn targets(var: &str, kind: Dialect) -> Vec<(String, Arc<dyn Driver>)> {
                 user: Some(p[2].into()),
                 password: Some(p[3].into()).filter(|s: &String| !s.is_empty()),
                 database: Some(p[4].into()),
-                ssl: false,
+                ..Default::default()
             };
             (spec.to_string(), default_driver(&cfg))
         })
@@ -30,8 +30,7 @@ fn targets(var: &str, kind: Dialect) -> Vec<(String, Arc<dyn Driver>)> {
 }
 
 async fn run(d: &dyn Driver, sql: &str, max_rows: usize, explain: Option<ExplainMode>) -> Vec<Value> {
-    let dialect = if d.has_schemas() { Dialect::Postgres } else { Dialect::Mariadb };
-    d.run(None, None, split_sql(sql, dialect), max_rows, explain).await.unwrap()
+    d.run(None, None, split_sql(sql, d.dialect()), max_rows, explain).await.unwrap()
 }
 
 async fn one(d: &dyn Driver, sql: &str) -> Value {
@@ -63,10 +62,17 @@ async fn common(name: &str, driver: Arc<dyn Driver>) {
     let u = one(d, "update wg_items set v = v where a = 3").await;
     assert_eq!((u["kind"].clone(), u["affected"].as_u64().is_some()), (json!("command"), true), "{name}: {u}");
 
-    // EXPLAIN ANALYZE changes nothing
-    let e = run(d, "delete from wg_items", 500, Some(ExplainMode::Analyze)).await.remove(0);
-    assert_eq!(e["explain"], "analyze", "{name}: {e}");
-    assert!(e["plan"]["root"]["title"].is_string(), "{name}: {e}");
+    // EXPLAIN ANALYZE changes nothing (SQLite has no ANALYZE: EXPLAIN QUERY PLAN, and an error for ANALYZE)
+    if d.dialect() == Dialect::Sqlite {
+        let p = run(d, "delete from wg_items", 500, Some(ExplainMode::Plan)).await.remove(0);
+        assert_eq!((p["explain"].clone(), p["plan"]["root"]["title"].clone()), (json!("plan"), json!("QUERY PLAN")), "{name}: {p}");
+        let a = run(d, "delete from wg_items", 500, Some(ExplainMode::Analyze)).await.remove(0);
+        assert_eq!(a["kind"], "error", "{name}: {a}");
+    } else {
+        let e = run(d, "delete from wg_items", 500, Some(ExplainMode::Analyze)).await.remove(0);
+        assert_eq!(e["explain"], "analyze", "{name}: {e}");
+        assert!(e["plan"]["root"]["title"].is_string(), "{name}: {e}");
+    }
     assert_eq!(one(d, "select count(*) from wg_items").await["rows"][0][0].to_string().trim_matches('"'), "5", "{name}");
 
     // more rows
@@ -96,7 +102,11 @@ async fn common(name: &str, driver: Arc<dyn Driver>) {
     assert_eq!(one(d, "select count(*) from wg_items").await["rows"][0][0].to_string().trim_matches('"'), "5");
 
     // cancel a running query
-    let sleep = if d.has_schemas() { "select pg_sleep(20)" } else { "select sleep(20)" };
+    let sleep = match d.dialect() {
+        Dialect::Postgres => "select pg_sleep(20)",
+        Dialect::Mariadb => "select sleep(20)",
+        Dialect::Sqlite => "with recursive c(x) as (select 1 union all select x + 1 from c) select count(*) from c",
+    };
     let d2 = driver.clone();
     let running = tokio::spawn(async move { run(d2.as_ref(), sleep, 500, None).await });
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -158,4 +168,29 @@ async fn mysql_and_mariadb() {
         assert_eq!(e["error"]["code"], "ER_NO_SUCH_TABLE", "{name}: {e}");
         common(&name, d).await;
     }
+}
+
+// SQLite needs no server: a file of its own (the test creates it; the driver never creates one)
+#[tokio::test]
+async fn sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    std::fs::File::create(&path).unwrap();
+    let cfg = DriverConfig { kind: Dialect::Sqlite, database: Some(path.display().to_string()), ..Default::default() };
+    let d = default_driver(&cfg);
+    assert!(d.test().await.unwrap().starts_with("SQLite 3."));
+    assert_eq!(d.databases().await.unwrap(), vec!["test.db".to_string()]);
+    // values as the grid shows them: big integers and blobs as text
+    let r = one(d.as_ref(), "select 1, 1.5, 'x', x'01ff', null, 9007199254740993").await;
+    assert_eq!(r["rows"], json!([[1, 1.5, "x", "0x01ff", null, "9007199254740993"]]));
+    common("sqlite", d).await;
+
+    // a missing file is an error, not a new file
+    let missing = default_driver(&DriverConfig {
+        kind: Dialect::Sqlite,
+        database: Some(dir.path().join("nope.db").display().to_string()),
+        ..Default::default()
+    });
+    assert!(missing.test().await.is_err());
+    assert!(!dir.path().join("nope.db").exists());
 }

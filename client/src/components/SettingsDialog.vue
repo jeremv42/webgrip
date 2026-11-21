@@ -41,10 +41,17 @@
             <v-list v-if="connections.length" density="compact">
               <v-list-item v-for="conn in connections" :key="conn.id">
                 <template #prepend>
-                  <v-icon :icon="conn.type === 'mariadb' ? 'mdi-dolphin' : 'mdi-elephant'" size="small" />
+                  <v-icon
+                    :icon="conn.type === 'sqlite' ? 'mdi-database' : conn.type === 'mariadb' ? 'mdi-dolphin' : 'mdi-elephant'"
+                    size="small"
+                  />
                 </template>
                 <v-list-item-title>{{ conn.name }}</v-list-item-title>
-                <v-list-item-subtitle>{{ conn.type }} · {{ conn.user }}@{{ conn.host }}:{{ conn.port || (conn.type === 'mariadb' ? 3306 : 5432) }}</v-list-item-subtitle>
+                <v-list-item-subtitle v-if="conn.type === 'sqlite'">sqlite · {{ conn.database }}</v-list-item-subtitle>
+                <v-list-item-subtitle v-else
+                  >{{ conn.type }}{{ conn.tls?.mode && conn.tls.mode !== 'off' ? ' · TLS' : '' }}{{ conn.ssh ? ' · SSH' : '' }} ·
+                  {{ conn.user }}@{{ conn.host }}:{{ conn.port || (conn.type === 'mariadb' ? 3306 : 5432) }}</v-list-item-subtitle
+                >
                 <template #append>
                   <v-btn icon="mdi-pencil" size="small" variant="text" @click="editConnection(conn)" />
                   <v-btn icon="mdi-delete" size="small" variant="text" color="error" @click="deleteConnection(conn.id, conn.name)" />

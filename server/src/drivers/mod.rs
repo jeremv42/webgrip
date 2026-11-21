@@ -1,9 +1,11 @@
-// What the API needs from a database engine. `db` / `schema` left empty = the connection's defaults.
+// What the API needs from a database engine. `db` / `schema` left empty = the connection's defaults. SQLite has one
+// database (the file, `database` of the connection) and no schema: `db` and `schema` are ignored.
 
 pub mod edit;
 pub mod mariadb;
 pub mod plan;
 pub mod postgres;
+pub mod sqlite;
 
 use crate::error::Result;
 use crate::types::*;
@@ -18,6 +20,7 @@ pub type Db<'a> = Option<&'a str>;
 
 #[async_trait]
 pub trait Driver: Send + Sync {
+    fn dialect(&self) -> Dialect;
     fn has_schemas(&self) -> bool;
     async fn test(&self) -> Result<String>;
     async fn databases(&self) -> Result<Vec<String>>;
@@ -53,6 +56,7 @@ pub fn default_driver(cfg: &DriverConfig) -> Arc<dyn Driver> {
     match cfg.kind {
         Dialect::Mariadb => Arc::new(mariadb::MariadbDriver::new(cfg.clone())),
         Dialect::Postgres => Arc::new(postgres::PostgresDriver::new(cfg.clone())),
+        Dialect::Sqlite => Arc::new(sqlite::SqliteDriver::new(cfg.clone())),
     }
 }
 

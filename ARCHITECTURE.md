@@ -1,6 +1,6 @@
 # Architecture
 
-WebGrip is a minimal web SQL client (PostgreSQL and MariaDB/MySQL): a Vue SPA (TypeScript) that talks JSON to a small
+WebGrip is a minimal web SQL client (PostgreSQL, MariaDB/MySQL and SQLite): a Vue SPA (TypeScript) that talks JSON to a small
 Rust API, with no database of its own and no front-end store. The same API runs on its own behind Vite (the web install)
 or inside the desktop app (Tauri).
 
@@ -11,7 +11,9 @@ or inside the desktop app (Tauri).
 | Backend | **Rust**: **tokio**, **axum** | JSON REST API (`server/`, crate `webgrip-server`: a library + the `webgrip-server` binary) |
 | | **postgres-protocol** (a small client of our own on it, `drivers/postgres/conn.rs`) | PostgreSQL: values as the server prints them, portals read `maxRows + 1` rows |
 | | **mysql_async** | MariaDB/MySQL; rows are streamed, only the first `maxRows` are kept |
-| | **rustls** (ring), **aes-gcm** + **scrypt**, **hmac** | TLS to the databases, encryption of the connections file, session cookies |
+| | **rusqlite** (bundled SQLite) | SQLite: one file, opened read-write without creating it; run on blocking threads |
+| | **russh** (ring) | SSH tunnels: a local port forwarded to the database, the server's host key pinned (`tunnel.rs`) |
+| | **rustls** (ring), **aes-gcm** + **scrypt**, **hmac** | TLS to the databases (`tls.rs`: off / required / verified), encryption of the connections file, session cookies |
 | Desktop | **Tauri v2** (`src-tauri/`) | Native window on the system's webview; runs the API in-process |
 | Front end | **Vue 3** (`<script setup>`, Composition API) | SPA, state local to components, no Pinia nor router |
 | | **Vuetify 4** (+ `vite-plugin-vuetify` auto-import, `@mdi/font` icons) | UI components, light/dark theme |
@@ -183,7 +185,7 @@ Each driver handles two kinds of connections:
 
 Specifics:
 
-- **Postgres**: a small client of our own on the wire protocol (`conn.rs`), because the usual Rust clients only read binary results: values are returned as the server prints them in text (no conversion to dates, numbers or JSON), which keeps dates, `numeric`, `int8`, arrays, ranges, intervals and `bytea` exact. Statements that return rows (`SELECT`, `WITH`, `VALUES`, `SHOW`, `EXPLAIN`…) go through a portal read `maxRows + 1` rows at a time; the others through a simple query. TLS does not check certificates (as before). The chosen schema is applied with `SET search_path`. `NOTICE`s are collected per statement. Type names come from `pg_type` (cached).
+- **Postgres**: a small client of our own on the wire protocol (`conn.rs`), because the usual Rust clients only read binary results: values are returned as the server prints them in text (no conversion to dates, numbers or JSON), which keeps dates, `numeric`, `int8`, arrays, ranges, intervals and `bytea` exact. Statements that return rows (`SELECT`, `WITH`, `VALUES`, `SHOW`, `EXPLAIN`…) go through a portal read `maxRows + 1` rows at a time; the others through a simple query. TLS: `require` does not check certificates; `verify-full` checks the chain (CA file or public roots) and the host name (`tls.rs`). The chosen schema is applied with `SET search_path`. `NOTICE`s are collected per statement. Type names come from `pg_type` (cached).
 - **EXPLAIN**: with `explain`, each statement (unless it already is an EXPLAIN) gets a prefix: Postgres `EXPLAIN ([ANALYZE, BUFFERS, ]FORMAT JSON)`, MySQL/MariaDB `EXPLAIN FORMAT=JSON`, and for ANALYZE `ANALYZE FORMAT=JSON` (MariaDB) or `EXPLAIN ANALYZE` (MySQL, text tree only). ANALYZE runs the statement, so the driver first opens a transaction (`BEGIN` … `ROLLBACK`), or a savepoint when the session is already in one (Postgres: `getTransactionStatus()`; MySQL: the `SERVER_STATUS_IN_TRANS` flag of a `DO 0`). A failure there (aborted transaction) is the statement's error, and the statement is not run. Postgres error positions are shifted back by the prefix length. The result carries `explain`. Any result that is an EXPLAIN output (ours or typed by the user) also carries `plan`, parsed by the driver (see Plans below), next to the raw rows.
 - **MariaDB**: values keep the shapes mysql2 gave them (`dateStrings`, `bigNumberStrings`, `jsonStrings`): integers and floats as numbers; `BIGINT`, `DECIMAL`, dates and JSON as text; binary strings, `BIT` and geometries as `0x…`. Error codes are mysql2's names (`ER_…`). The session is opened directly on the chosen database. A command's warnings are read with `SHOW WARNINGS` (not a result set's: MySQL adds a note with the rewritten query to every EXPLAIN).
 

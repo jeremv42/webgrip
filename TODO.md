@@ -33,9 +33,9 @@
 
 ## Engines and connections
 
-- [ ] Support three engines: SQLite (new), MySQL/MariaDB and PostgreSQL
-- [ ] Connections through an SSH tunnel
-- [ ] SSL/TLS options in `ConnectionDialog`
+- [x] Support three engines: SQLite, MySQL/MariaDB and PostgreSQL
+- [x] Connections through an SSH tunnel: password, key file or SSH agent (host key pinned on first test)
+- [x] SSL/TLS options in `ConnectionDialog`: off, on without certificate check, verify CA and host; client certificate
 
 ## Assistant
 

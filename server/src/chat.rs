@@ -128,7 +128,7 @@ async fn call_tool(d: &dyn Driver, scope: &Scope, name: &str, args: &Value, run_
     let arg_db = nonempty(args.get("db"));
     let db = arg_db.clone().or_else(|| scope.db.clone());
     let schema = nonempty(args.get("schema")).or_else(|| if arg_db.is_some() && arg_db != scope.db { None } else { scope.schema.clone() });
-    let dialect = if d.has_schemas() { Dialect::Postgres } else { Dialect::Mariadb };
+    let dialect = d.dialect();
     match name {
         "list_databases" => {
             let mut lines = vec!["Databases:".to_string()];
@@ -326,12 +326,16 @@ pub async fn chat(State(state): State<Shared>, Path(conn_id): Path<String>, body
         args.extend(["--resume".into(), id.clone()]);
     }
 
-    let engine = if cfg.kind == Dialect::Mariadb { "MySQL/MariaDB" } else { "PostgreSQL" };
+    let engine = match cfg.kind {
+        Dialect::Postgres => "PostgreSQL",
+        Dialect::Mariadb => "MySQL/MariaDB",
+        Dialect::Sqlite => "SQLite",
+    };
     let mut where_ = Vec::new();
     if let Some(db) = &scope.db {
         where_.push(format!("database {db}"));
     }
-    if cfg.kind != Dialect::Mariadb {
+    if cfg.kind == Dialect::Postgres {
         if let Some(s) = &scope.schema {
             where_.push(format!("schema {s}"));
         }

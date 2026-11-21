@@ -8,6 +8,7 @@ use crate::drivers::edit::{check_updated, edit_target_of, param_text, update_of,
 use crate::drivers::{ms_since, statement_json, Busy, Db, Driver, EXPLORE_TIMEOUT_MS};
 use crate::error::{Error, Result};
 use crate::sql::{is_pageable, strip_leading_comments};
+use crate::tunnel::Route;
 use crate::types::*;
 use async_trait::async_trait;
 use conn::{Config, Field, PgConn, QueryResult, Row};
@@ -106,6 +107,7 @@ struct Session {
 
 pub struct PostgresDriver {
     cfg: DriverConfig,
+    route: Route,
     pools: std::sync::Mutex<HashMap<String, Arc<Pool>>>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     type_names: Mutex<HashMap<String, Arc<HashMap<u32, String>>>>,
@@ -113,7 +115,8 @@ pub struct PostgresDriver {
 
 impl PostgresDriver {
     pub fn new(cfg: DriverConfig) -> Self {
-        PostgresDriver { cfg, pools: Default::default(), sessions: Default::default(), type_names: Default::default() }
+        let route = Route::new(cfg.ssh.clone());
+        PostgresDriver { cfg, route, pools: Default::default(), sessions: Default::default(), type_names: Default::default() }
     }
 
     fn default_db(&self) -> String {
@@ -124,15 +127,20 @@ impl PostgresDriver {
         db.filter(|d| !d.is_empty()).map(str::to_string).unwrap_or_else(|| self.default_db())
     }
 
-    fn config(&self, db: &str) -> Config {
-        Config {
-            host: self.cfg.host.clone().unwrap_or_else(|| "localhost".into()),
-            port: self.cfg.port.filter(|p| *p > 0 && *p < 65536).map_or(5432, |p| p as u16),
+    // Where the connections to `db` go: the server, or the local end of the SSH tunnel
+    async fn config(&self, db: &str) -> Result<Config> {
+        let host = self.cfg.host.clone().unwrap_or_else(|| "localhost".into());
+        let port = self.cfg.port.filter(|p| *p > 0 && *p < 65536).map_or(5432, |p| p as u16);
+        let (addr, port) = self.route.endpoint(&host, port).await?;
+        Ok(Config {
+            host,
+            addr,
+            port,
             user: self.cfg.user.clone().unwrap_or_else(|| std::env::var("USER").unwrap_or_default()),
             password: self.cfg.password.clone(),
             database: db.to_string(),
-            ssl: self.cfg.ssl,
-        }
+            tls: self.cfg.tls.clone(),
+        })
     }
 
     fn pool(&self, db: &str) -> Arc<Pool> {
@@ -154,7 +162,7 @@ impl PostgresDriver {
             let was_idle = reused.is_some();
             let mut c = match reused {
                 Some(c) => c,
-                None => PgConn::connect(&self.config(&db)).await?,
+                None => PgConn::connect(&self.config(&db).await?).await?,
             };
             match c.query(sql, params).await {
                 Ok(r) => {
@@ -203,7 +211,7 @@ impl PostgresDriver {
         if let Some(s) = sessions.get(db) {
             return Ok(s.clone());
         }
-        let c = PgConn::connect(&self.config(db)).await?;
+        let c = PgConn::connect(&self.config(db).await?).await?;
         let s = Arc::new(Session { pid: c.pid, conn: Mutex::new(Some(c)), busy: AtomicBool::new(false) });
         sessions.insert(db.to_string(), s.clone());
         Ok(s)
@@ -452,6 +460,10 @@ static INDEX_DEF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^CREATE (?:UNI
 
 #[async_trait]
 impl Driver for PostgresDriver {
+    fn dialect(&self) -> Dialect {
+        Dialect::Postgres
+    }
+
     fn has_schemas(&self) -> bool {
         true
     }
@@ -728,7 +740,7 @@ impl Driver for PostgresDriver {
 
     async fn explore(&self, db: Db<'_>, schema: Db<'_>, sql: &str, max_rows: usize) -> Result<ExploreResult> {
         let db = self.db(db);
-        let mut c = PgConn::connect(&self.config(&db)).await?;
+        let mut c = PgConn::connect(&self.config(&db).await?).await?;
         let result = async {
             c.execute("begin transaction read only").await?;
             c.execute(&format!("set local statement_timeout = {EXPLORE_TIMEOUT_MS}")).await?;

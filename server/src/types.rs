@@ -9,6 +9,56 @@ pub enum Dialect {
     #[default]
     Postgres,
     Mariadb,
+    Sqlite,
+}
+
+// TLS of a connection to the database. `Require` encrypts without checking the server's certificate (as before the
+// options existed); `VerifyFull` checks the chain (against `ca_file`, else the public roots) and the host name.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum TlsMode {
+    #[default]
+    Off,
+    Require,
+    VerifyFull,
+}
+
+// File paths are read on the server
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Tls {
+    pub mode: TlsMode,
+    // PEM certificates of the CAs trusted for the server (VerifyFull); empty: the public roots
+    pub ca_file: String,
+    // client certificate and its PEM private key (mutual TLS); both or neither
+    pub cert_file: String,
+    pub key_file: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SshAuth {
+    #[default]
+    Password,
+    Key,
+    // the keys of the SSH agent running on the server (SSH_AUTH_SOCK)
+    Agent,
+}
+
+// A connection through an SSH server: the database is reached from the server, through a local port forward
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Ssh {
+    pub host: String,
+    pub port: Option<u32>,
+    pub user: String,
+    pub auth: SshAuth,
+    // the account's password, or the passphrase of the key
+    pub password: String,
+    // private key file (OpenSSH or PKCS#8 PEM), read on the server
+    pub key_file: String,
+    // SHA-256 fingerprint of the server's host key, trusted once saved ("SHA256:…"); the connection refuses another
+    pub host_key: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -24,7 +74,8 @@ pub struct ConnectionConfig {
     pub user: String,
     pub password: String,
     pub database: String,
-    pub ssl: bool,
+    pub tls: Tls,
+    pub ssh: Option<Ssh>,
 }
 
 // What a driver connects with: a connection may be tested before it is saved (no id, fields left empty)
@@ -36,7 +87,8 @@ pub struct DriverConfig {
     pub user: Option<String>,
     pub password: Option<String>,
     pub database: Option<String>,
-    pub ssl: bool,
+    pub tls: Tls,
+    pub ssh: Option<Ssh>,
 }
 
 impl From<&ConnectionConfig> for DriverConfig {
@@ -49,7 +101,8 @@ impl From<&ConnectionConfig> for DriverConfig {
             user: some(&c.user),
             password: some(&c.password),
             database: some(&c.database),
-            ssl: c.ssl,
+            tls: c.tls.clone(),
+            ssh: c.ssh.clone(),
         }
     }
 }

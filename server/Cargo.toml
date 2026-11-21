@@ -34,6 +34,9 @@ dotenvy = "0.15"
 async-trait = "0.1"
 futures-util = "0.3"
 subtle = "2"
+rusqlite = { version = "0.43", features = ["bundled", "column_decltype", "column_metadata", "hooks"] }
+webpki-roots = "1"
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
 
 [dev-dependencies]
 tempfile = "3"
