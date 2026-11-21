@@ -8,7 +8,7 @@
 ## Editor and execution
 
 - [x] Several editor tabs per connection
-- [ ] History of executed queries: search, insert back into the editor
+- [x] Saved editors
 - [ ] Favorite queries / scripts saved on the server
 - [ ] Show that a transaction is open (`BEGIN` without `COMMIT`), with Commit and Rollback buttons
 - [x] One-click `EXPLAIN` / `EXPLAIN ANALYZE`, with a readable plan view

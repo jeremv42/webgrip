@@ -237,7 +237,9 @@ fn dialect_of(body: &Value) -> Dialect {
 }
 
 pub fn create_app(opts: AppOptions) -> Result<(Router, Shared), String> {
-    let data = opts.data_file.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+    // absolute: the chat CLI runs with the chat folder as its working directory, and the MCP config path is passed to it
+    let data = std::path::absolute(opts.data_file.parent().unwrap_or(std::path::Path::new(".")))
+        .map_err(|e| format!("Cannot resolve the data directory: {e}"))?;
     let state = Arc::new(AppState {
         data_file: opts.data_file.clone(),
         secret: opts.secret.clone(),
