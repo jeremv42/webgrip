@@ -6,6 +6,9 @@ export interface EditorTab {
   id: string
   name: string
   sql: string
+  // null: the connection's default database / no schema
+  db: string | null
+  schema: string | null
 }
 
 export interface TabState {
@@ -17,9 +20,9 @@ export interface TabState {
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
 
 // "Console N", N one more than the highest number in use
-export function newTab(tabs: EditorTab[], sql = ''): EditorTab {
+export function newTab(tabs: EditorTab[], init: Partial<Pick<EditorTab, 'sql' | 'db' | 'schema'>> = {}): EditorTab {
   const n = Math.max(0, ...tabs.map((t) => Number(/^Console (\d+)$/.exec(t.name)?.[1]) || 0)) + 1
-  return { id: newId(), name: `Console ${n}`, sql }
+  return { id: newId(), name: `Console ${n}`, sql: init.sql ?? '', db: init.db ?? null, schema: init.schema ?? null }
 }
 
 const valid = (s: unknown): s is TabState =>
@@ -29,15 +32,24 @@ const valid = (s: unknown): s is TabState =>
 export function loadTabs(connId: string): TabState {
   const saved = store.get<unknown>('tabs.' + connId, null)
   if (valid(saved)) {
-    const tabs = saved.tabs.map((t) => ({ id: String(t.id), name: String(t.name || 'Console'), sql: String(t.sql ?? '') }))
+    const tabs = saved.tabs.map((t) => ({
+      id: String(t.id),
+      name: String(t.name || 'Console'),
+      sql: String(t.sql ?? ''),
+      db: t.db ? String(t.db) : null,
+      schema: t.schema ? String(t.schema) : null,
+    }))
     return { tabs, active: tabs.some((t) => t.id === saved.active) ? saved.active : tabs[0].id }
   }
-  const tab = newTab([], store.get('sql.' + connId, ''))
+  const tab = newTab([], { sql: store.get('sql.' + connId, '') })
   return { tabs: [tab], active: tab.id }
 }
 
 export function saveTabs(connId: string, state: TabState) {
-  store.set('tabs.' + connId, { tabs: state.tabs.map(({ id, name, sql }) => ({ id, name, sql })), active: state.active })
+  store.set('tabs.' + connId, {
+    tabs: state.tabs.map(({ id, name, sql, db, schema }) => ({ id, name, sql, db, schema })),
+    active: state.active,
+  })
 }
 
 // Removes a tab (never the last one: it is replaced by an empty tab) and picks the neighbour as the active one.

@@ -24,6 +24,8 @@
       </v-tab>
     </v-tabs>
     <v-btn icon="mdi-plus" size="x-small" variant="text" class="ml-1" title="New tab" @click="emit('add')" />
+    <v-spacer />
+    <slot />
 
     <v-dialog v-model="renaming" max-width="340">
       <v-card title="Rename tab">

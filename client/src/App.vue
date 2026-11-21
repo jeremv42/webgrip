@@ -1,130 +1,48 @@
 <template>
   <v-app>
-    <v-app-bar flat border="b" height="52">
-      <div class="d-flex align-center ga-2 px-3 w-100">
-        <v-icon color="primary">mdi-database-search</v-icon>
-        <strong class="mr-2">WebGrip</strong>
-
-        <v-select
-          v-model="connId"
-          :items="connections"
-          item-title="name"
-          item-value="id"
-          placeholder="Connection"
-          style="max-width: 240px"
-          :prepend-inner-icon="conn?.type === 'mariadb' ? 'mdi-dolphin' : 'mdi-elephant'"
-        >
-          <template #item="{ props: p, item }">
-            <v-list-item v-bind="p" :subtitle="`${item.type} · ${item.user}@${item.host}`" />
-          </template>
-        </v-select>
-        <v-btn icon="mdi-pencil" size="small" variant="text" title="Edit" :disabled="!conn" @click="openDialog(conn)" />
-        <v-btn icon="mdi-plus" size="small" variant="text" title="New connection" @click="openDialog(null)" />
-
-        <template v-if="info">
-          <v-select
-            v-model="db"
-            :items="info.databases"
-            placeholder="Database"
-            style="max-width: 200px"
-            prepend-inner-icon="mdi-database"
-          />
-          <v-select
-            v-if="info.hasSchemas"
-            v-model="schema"
-            :items="schemas"
-            placeholder="Schema"
-            style="max-width: 180px"
-            prepend-inner-icon="mdi-folder-table-outline"
-          />
-        </template>
-
-        <v-spacer />
-
-        <v-select
-          v-model="maxRows"
-          :items="[100, 500, 1000, 5000, 20000]"
-          style="max-width: 120px"
-          title="Max rows"
-          prepend-inner-icon="mdi-format-list-numbered"
-        />
-        <v-btn
-          color="success"
-          variant="flat"
-          prepend-icon="mdi-play"
-          :disabled="!info || running"
-          title="Ctrl+Enter"
-          @click="editor?.runCurrent()"
-          >Run</v-btn
-        >
-        <v-btn
-          variant="tonal"
-          prepend-icon="mdi-play-box-multiple"
-          :disabled="!info || running"
-          title="Ctrl+Shift+Enter"
-          @click="editor?.runAll()"
-          >All</v-btn
-        >
-        <v-btn-group variant="tonal" density="comfortable" divided>
-          <v-btn
-            prepend-icon="mdi-file-tree"
-            :disabled="!info || running"
-            title="Estimated plan of the statement under the cursor (Alt+E)"
-            @click="editor?.explain('plan')"
-            >Explain</v-btn
-          >
-          <v-btn
-            :disabled="!info || running"
-            title="EXPLAIN ANALYZE (Alt+Shift+E): runs the statement in a transaction rolled back afterwards"
-            @click="editor?.explain('analyze')"
-            >Analyze</v-btn
-          >
-        </v-btn-group>
-        <v-btn v-if="running" color="error" variant="tonal" prepend-icon="mdi-stop" @click="cancel">Cancel</v-btn>
-        <v-btn
-          icon="mdi-content-copy"
-          size="small"
-          variant="text"
-          title="Copy the database structure (for a chat)"
-          :disabled="!info || copying"
-          :loading="copying"
-          @click="copySchema"
-        />
-        <v-btn
-          v-if="features.chat"
-          icon="mdi-creation"
-          size="small"
-          :variant="chatOpen ? 'tonal' : 'text'"
-          :color="chatOpen ? 'primary' : undefined"
-          title="Chat with Claude"
-          @click="chatOpen = !chatOpen"
-        />
-        <v-btn :icon="dark ? 'mdi-weather-sunny' : 'mdi-weather-night'" variant="text" size="small" @click="toggleTheme" />
-        <v-btn v-if="!features.desktop" icon="mdi-logout" variant="text" size="small" title="Log out" @click="logout" />
-      </div>
-    </v-app-bar>
-
     <v-navigation-drawer permanent width="300">
-      <DbTree
-        v-if="info"
-        :conn-id="connId"
-        :info="info"
-        :db="db"
-        :schema="schema"
-        @context="setContext"
-        @open-table="openTable"
-        @reload="loadInfo"
-      />
-      <div v-else class="pa-4 text-medium-emphasis">
-        <template v-if="infoError"
-          ><div class="text-error mb-2">{{ infoError }}</div></template
-        >
-        <template v-else-if="!connections.length"
-          >No connection yet.<br /><v-btn class="mt-3" color="primary" prepend-icon="mdi-plus" @click="openDialog(null)"
-            >Add</v-btn
-          ></template
-        >
-        <template v-else-if="connId">Connecting…</template>
+      <div class="d-flex flex-column h-100">
+        <div class="pa-2 flex-none">
+          <v-select
+            v-model="connId"
+            :items="connections"
+            item-title="name"
+            item-value="id"
+            placeholder="Connection"
+            :prepend-inner-icon="conn?.type === 'mariadb' ? 'mdi-dolphin' : 'mdi-elephant'"
+          >
+            <template #item="{ props: p, item }">
+              <v-list-item v-bind="p" :subtitle="`${item.type} · ${item.user}@${item.host}`" />
+            </template>
+            <template #append-item>
+              <v-divider class="mb-2" />
+              <v-list-item prepend-icon="mdi-plus" title="New connection" @click="openDialog(null)" />
+              <v-list-item prepend-icon="mdi-cog" title="Manage connections…" @click="settingsOpen = true" />
+            </template>
+          </v-select>
+        </div>
+        <div v-if="info" class="flex-grow-1" style="min-height: 0">
+          <DbTree
+            :conn-id="connId"
+            :info="info"
+            :db="db"
+            :schema="schema"
+            @context="setContext"
+            @open-table="openTable"
+            @reload="loadInfo"
+          />
+        </div>
+        <div v-else class="pa-4 text-medium-emphasis">
+          <template v-if="infoError"
+            ><div class="text-error mb-2">{{ infoError }}</div></template
+          >
+          <template v-else-if="!connections.length"
+            >No connection yet.<br /><v-btn class="mt-3" color="primary" prepend-icon="mdi-plus" @click="openDialog(null)"
+              >Add</v-btn
+            ></template
+          >
+          <template v-else-if="connId">Connecting…</template>
+        </div>
       </div>
     </v-navigation-drawer>
 
@@ -144,8 +62,48 @@
     </v-navigation-drawer>
 
     <v-main class="d-flex flex-column" style="height: 100vh">
-      <EditorTabs v-model:active="tabState.active" :tabs="tabState.tabs" @add="addTab" @close="removeTab" @rename="renameTab" />
-      <div :style="{ height: editorHeight + 'px' }" class="flex-grow-0 flex-shrink-0">
+      <EditorTabs v-model:active="tabState.active" :tabs="tabState.tabs" @add="addTab" @close="removeTab" @rename="renameTab">
+        <v-btn
+          icon="mdi-content-copy"
+          size="small"
+          variant="text"
+          title="Copy the database structure (for a chat)"
+          :disabled="!info || copying"
+          :loading="copying"
+          @click="copySchema"
+        />
+        <v-btn
+          v-if="features.chat"
+          icon="mdi-creation"
+          size="small"
+          :variant="chatOpen ? 'tonal' : 'text'"
+          :color="chatOpen ? 'primary' : undefined"
+          title="Chat with Claude"
+          @click="chatOpen = !chatOpen"
+        />
+        <v-btn icon="mdi-cog" variant="text" size="small" title="Settings" @click="settingsOpen = true" />
+        <v-btn :icon="dark ? 'mdi-weather-sunny' : 'mdi-weather-night'" variant="text" size="small" @click="toggleTheme" />
+        <v-btn v-if="!features.desktop" icon="mdi-logout" variant="text" size="small" title="Log out" @click="logout" />
+      </EditorTabs>
+      <div class="d-flex align-center ga-2 px-2 py-2 flex-none">
+        <v-select
+          v-model="db"
+          :items="info?.databases ?? []"
+          :disabled="!info"
+          placeholder="Database"
+          style="max-width: 220px"
+          prepend-inner-icon="mdi-database"
+        />
+        <v-select
+          v-if="info?.hasSchemas"
+          v-model="schema"
+          :items="schemas"
+          placeholder="Schema"
+          style="max-width: 200px"
+          prepend-inner-icon="mdi-folder-table-outline"
+        />
+      </div>
+      <div :style="{ height: editorHeight + 'px', position: 'relative' }" class="flex-grow-0 flex-shrink-0">
         <SqlEditor
           ref="editor"
           v-model="sqlText"
@@ -155,6 +113,32 @@
           :dark="dark"
           @run="run"
         />
+        <div class="run-bar">
+          <v-btn v-if="running" color="error" variant="flat" elevation="3" prepend-icon="mdi-stop" @click="cancel">Cancel</v-btn>
+          <v-btn-group v-else color="success" variant="flat" density="comfortable" divided elevation="3">
+            <v-btn prepend-icon="mdi-play" :disabled="!info" title="Ctrl+Enter" @click="editor?.runCurrent()">Run</v-btn>
+            <v-menu location="top end">
+              <template #activator="{ props: menu }">
+                <v-btn v-bind="menu" icon="mdi-menu-up" :disabled="!info" title="More ways to run" />
+              </template>
+              <v-list density="compact">
+                <v-list-item prepend-icon="mdi-play-box-multiple" title="Run all" subtitle="Ctrl+Shift+Enter" @click="editor?.runAll()" />
+                <v-list-item
+                  prepend-icon="mdi-file-tree"
+                  title="Explain"
+                  subtitle="Estimated plan of the statement under the cursor (Alt+E)"
+                  @click="editor?.explain('plan')"
+                />
+                <v-list-item
+                  prepend-icon="mdi-timer-outline"
+                  title="Analyze"
+                  subtitle="Runs the statement in a transaction rolled back afterwards (Alt+Shift+E)"
+                  @click="editor?.explain('analyze')"
+                />
+              </v-list>
+            </v-menu>
+          </v-btn-group>
+        </div>
       </div>
       <div class="splitter" @mousedown="startResize" />
       <div class="flex-grow-1" style="min-height: 0">
@@ -171,6 +155,13 @@
 
     <LoginDialog v-if="needLogin" @logged-in="onLoggedIn" />
     <ConnectionDialog v-model="dialog" :conn="editing" @saved="onSaved" @deleted="onDeleted" />
+    <SettingsDialog
+      v-model="settingsOpen"
+      v-model:maxRows="maxRows"
+      :connections="connections"
+      @connection-saved="onSaved"
+      @connection-deleted="onDeleted"
+    />
     <v-snackbar v-model="snack.open" :color="snack.color" timeout="6000">{{ snack.text }}</v-snackbar>
   </v-app>
 </template>
@@ -183,6 +174,7 @@ import SqlEditor, { type RunRequest } from './components/SqlEditor.vue'
 import DbTree, { type TableRef, type TreeContext } from './components/DbTree.vue'
 import ResultPanel from './components/ResultPanel.vue'
 import ConnectionDialog from './components/ConnectionDialog.vue'
+import SettingsDialog from './components/SettingsDialog.vue'
 import LoginDialog from './components/LoginDialog.vue'
 import EditorTabs from './components/EditorTabs.vue'
 import ChatPanel from './components/ChatPanel.vue'
@@ -213,8 +205,6 @@ const connId = ref<string | null>(null)
 const conn = computed(() => connections.value.find((c) => c.id === connId.value))
 const info = ref<ConnectionInfo | null>(null)
 const infoError = ref('')
-const db = ref<string | null>(null)
-const schema = ref<string | null>(null)
 const schemas = ref<string[]>([])
 const completion = ref<Partial<CompletionInfo>>({})
 const running = ref(false)
@@ -244,6 +234,7 @@ watch(maxRows, (v) => store.set('maxRows', v))
 // ---- connections ----
 const dialog = ref(false)
 const editing = ref<PublicConnection | null>(null)
+const settingsOpen = ref(false)
 function openDialog(c: PublicConnection | null | undefined) {
   editing.value = c ?? null
   dialog.value = true
@@ -324,6 +315,19 @@ async function logout() {
 const tabState = ref<TabState>({ tabs: [newTab([])], active: '' })
 tabState.value.active = tabState.value.tabs[0].id
 const activeTab = computed(() => tabState.value.tabs.find((t) => t.id === tabState.value.active))
+// the database and schema of the active console
+const db = computed({
+  get: () => activeTab.value?.db ?? null,
+  set: (v: string | null) => {
+    if (activeTab.value) activeTab.value.db = v
+  },
+})
+const schema = computed({
+  get: () => activeTab.value?.schema ?? null,
+  set: (v: string | null) => {
+    if (activeTab.value) activeTab.value.schema = v
+  },
+})
 const sqlText = computed({
   get: () => activeTab.value?.sql ?? '',
   set: (v: string) => {
@@ -344,7 +348,7 @@ watch(
   { deep: true },
 )
 function addTab() {
-  const t = newTab(tabState.value.tabs)
+  const t = newTab(tabState.value.tabs, { db: db.value, schema: schema.value })
   tabState.value.tabs.push(t)
   tabState.value.active = t.id
 }
@@ -363,6 +367,17 @@ watch(connId, (id) => {
   if (id) tabState.value = loadTabs(id)
   loadInfo()
 })
+watch(
+  () => tabState.value.active,
+  () => {
+    if (info.value) db.value = pickDb(info.value, db.value)
+  },
+)
+
+function pickDb(i: ConnectionInfo, current: string | null) {
+  const prefer = [current, conn.value?.database, conn.value?.type === 'postgres' ? 'postgres' : null]
+  return prefer.find((d) => d && i.databases.includes(d)) || i.databases[0] || null
+}
 
 async function loadInfo() {
   info.value = null
@@ -372,10 +387,8 @@ async function loadInfo() {
   try {
     const i = await api.get<ConnectionInfo>(`/c/${id}/info`)
     if (id !== connId.value) return
-    const ctx = store.get<{ db?: string | null; schema?: string | null }>('ctx.' + id, {})
-    const prefer = [db.value, ctx.db, conn.value?.database, conn.value?.type === 'postgres' ? 'postgres' : null]
-    db.value = prefer.find((d) => d && i.databases.includes(d)) || i.databases[0] || null
-    if (i.hasSchemas) await loadSchemas(ctx.schema)
+    db.value = pickDb(i, db.value)
+    if (i.hasSchemas) await loadSchemas(schema.value)
     else {
       schema.value = null
       schemas.value = []
@@ -403,7 +416,6 @@ watch(db, async (v, old) => {
   loadCompletion()
 })
 watch(schema, () => loadCompletion())
-watch([db, schema], () => connId.value && store.set('ctx.' + connId.value, { db: db.value, schema: schema.value }))
 
 async function loadCompletion() {
   completion.value = {}
@@ -520,7 +532,9 @@ function openTable({ db: d, schema: s, table }: TableRef) {
   const name = (s ? quoteIdent(s, dialect) + '.' : '') + quoteIdent(table, dialect)
   const sql = `SELECT * FROM ${name} LIMIT ${maxRows.value};`
   const offset = editor.value.append(sql)
-  void run({ sql, offset }, { db: d, schema: s ?? schema.value })
+  db.value = d
+  if (s) schema.value = s
+  void run({ sql, offset }, { db: d, schema: schema.value })
 }
 
 // ---- editor / results splitter ----
@@ -541,3 +555,12 @@ function startResize(e: MouseEvent) {
   e.preventDefault()
 }
 </script>
+
+<style scoped>
+.run-bar {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  z-index: 2;
+}
+</style>
