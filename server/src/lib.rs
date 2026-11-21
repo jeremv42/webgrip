@@ -9,6 +9,7 @@ pub mod chat_text;
 pub mod describe;
 pub mod desktop;
 pub mod drivers;
+pub mod editors;
 pub mod error;
 pub mod js;
 pub mod sql;

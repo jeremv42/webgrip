@@ -180,7 +180,7 @@ import SettingsDialog from './components/SettingsDialog.vue'
 import LoginDialog from './components/LoginDialog.vue'
 import EditorTabs from './components/EditorTabs.vue'
 import ChatPanel from './components/ChatPanel.vue'
-import { closeTab, loadTabs, newTab, saveTabs, type TabState } from './tabs.ts'
+import { closeTab, flushTabs, loadTabs, newTab, queueSaveTabs, type TabState } from './tabs.ts'
 import type {
   CompletionInfo,
   ConnectionInfo,
@@ -342,13 +342,17 @@ const tabResults = shallowReactive(new Map<string, { results: StatementResult[];
 const results = computed(() => tabResults.get(tabState.value.active)?.results ?? [])
 const activeResult = computed(() => tabResults.get(tabState.value.active)?.active ?? 0)
 
+// > 0 while the tabs of a connection are being loaded: the tabs shown then are not saved
+let tabsLoading = 0
 watch(
   tabState,
   (s) => {
-    if (connId.value) saveTabs(connId.value, s)
+    if (connId.value && !tabsLoading) queueSaveTabs(connId.value, s, notify)
   },
   { deep: true },
 )
+// a reload or a close sends the tabs still waiting for their pause
+window.addEventListener('pagehide', () => void flushTabs(true))
 function addTab() {
   const t = newTab(tabState.value.tabs, { db: db.value, schema: schema.value })
   tabState.value.tabs.push(t)
@@ -364,9 +368,18 @@ function renameTab(id: string, name: string) {
   if (t) t.name = name
 }
 
-watch(connId, (id) => {
+watch(connId, async (id) => {
   store.set('conn', id)
-  if (id) tabState.value = loadTabs(id)
+  await flushTabs() // the previous connection's tabs are saved first
+  if (id) {
+    tabsLoading++
+    try {
+      const loaded = await loadTabs(id)
+      if (connId.value === id) tabState.value = loaded
+    } finally {
+      tabsLoading--
+    }
+  }
   loadInfo()
 })
 watch(

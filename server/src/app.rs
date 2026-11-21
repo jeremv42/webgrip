@@ -5,6 +5,7 @@ use crate::chat::{Chat, ChatOptions};
 use crate::chat_history::{self, History};
 use crate::describe::to_markdown;
 use crate::drivers::{default_driver, Driver};
+use crate::editors::{self, Editors};
 use crate::error::Error;
 use crate::js;
 use crate::sql::{is_pageable, split_sql};
@@ -49,6 +50,8 @@ pub struct AppState {
     drivers: Mutex<HashMap<String, Arc<dyn Driver>>>,
     make_driver: MakeDriver,
     pub chat: Option<Chat>,
+    // the SQL editor tabs of each connection
+    pub editors: Editors,
     // the port the API listens on (the chat's MCP endpoint is reached there)
     pub port: OnceLock<u16>,
 }
@@ -234,6 +237,7 @@ fn dialect_of(body: &Value) -> Dialect {
 }
 
 pub fn create_app(opts: AppOptions) -> Result<(Router, Shared), String> {
+    let data = opts.data_file.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
     let state = Arc::new(AppState {
         data_file: opts.data_file.clone(),
         secret: opts.secret.clone(),
@@ -242,10 +246,8 @@ pub fn create_app(opts: AppOptions) -> Result<(Router, Shared), String> {
         connections: RwLock::new(vec![]),
         drivers: Mutex::new(HashMap::new()),
         make_driver: opts.make_driver.unwrap_or_else(|| Arc::new(default_driver)),
-        chat: opts.chat.map(|c| {
-            let data = opts.data_file.parent().unwrap_or(std::path::Path::new("."));
-            Chat::new(c, data.join("chat"), History::new(data.join("chat-history.json")))
-        }),
+        chat: opts.chat.map(|c| Chat::new(c, data.join("chat"), History::new(data.join("chat-history.json")))),
+        editors: Editors::new(data.join("editors.json")),
         port: OnceLock::new(),
     });
     let loaded = state.load()?;
@@ -258,6 +260,7 @@ pub fn create_app(opts: AppOptions) -> Result<(Router, Shared), String> {
         .route("/api/connections", get(list_connections).post(save_connection))
         .route("/api/connections/test", post(test_connection))
         .route("/api/connections/{id}", delete(delete_connection))
+        .route("/api/editors/{id}", get(editors::get).put(editors::save))
         .route("/api/c/{id}/info", get(info))
         .route("/api/c/{id}/schemas", get(schemas))
         .route("/api/c/{id}/tables", get(tables))
@@ -377,6 +380,7 @@ async fn delete_connection(State(s): State<Shared>, Path(id): Path<String>) -> A
         list.retain(|c| c.id != id);
         s.save(&list)?;
     }
+    s.editors.forget(&id)?;
     ok(json!({ "ok": true }))
 }
 

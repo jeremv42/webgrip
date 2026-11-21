@@ -38,6 +38,7 @@ webgrip/
 │   │   ├── app.rs             create_app(): routes, saved connections, driver cache, the /api guard
 │   │   ├── auth.rs            Password, signed session cookie
 │   │   ├── vault.rs           AES-256-GCM encryption of the connections file
+│   │   ├── editors.rs         SQL editor tabs of each connection, saved in data/editors.json (not encrypted)
 │   │   ├── describe.rs        Structure export as Markdown (to paste into a chat, and the chat's describe_schema tool)
 │   │   ├── chat.rs            Chat with Claude: runs the Claude Code CLI, serves its database tools over MCP (/mcp)
 │   │   ├── chat_text.rs       The chat's text: TSV results, schema within a budget, CLI stream → events
@@ -74,7 +75,7 @@ webgrip/
 │       ├── App.vue            Layout and global state: connection, current database/schema, execution
 │       ├── api.ts             JSON fetch, identifier quoting, small localStorage wrapper
 │       ├── grid.ts            Grid: number detection, sorting, TSV export, visible rows, column widths
-│       ├── tabs.ts            Editor tabs: creation, closing, saving per connection
+│       ├── tabs.ts            Editor tabs: creation, closing, loading and saving per connection (on the server)
 │       ├── chat.ts            Chat: conversation built from the stream, Markdown rendering (marked + DOMPurify), attached results
 │       ├── style.css
 │       ├── components/
@@ -94,6 +95,7 @@ webgrip/
 ├── patches/                   patch-package fixes of dependencies
 ├── **/*.test.ts               Vitest tests, next to the tested code (plan parsers: real EXPLAIN outputs in plan.fixtures.json)
 ├── data/connections.json      Saved connections, encrypted (created at run time, ignored by git)
+├── data/editors.json          SQL editor tabs per connection, not encrypted (mode `600`)
 ├── .env                       WEBGRIP_PASSWORD, WEBGRIP_SECRET, WEBGRIP_CHAT… (ignored by git; template: .env.example)
 ├── dist/                      Front-end build (`npm run build`)
 ├── tsconfig*.json             tsconfig.app.json (SPA, vue-tsc) and tsconfig.node.json (API, tooling)
@@ -147,6 +149,8 @@ Tauri window (system webview) ──► webgrip-server (same process) 127.0.0.1:
 | POST | `/api/login` | `{ password }` → sets the session cookie (401 if wrong, 429 after 10 failures in a minute) |
 | POST | `/api/logout` | Clears the cookie |
 | GET | `/api/connections` | Connection list (no password, `hasPassword` instead) |
+| GET | `/api/editors/:connId` | The editor tabs saved for a connection (`null` when none) |
+| PUT | `/api/editors/:connId` | Saves the editor tabs of a connection (replaces them; 400 if malformed, 404 for an unknown connection) |
 | POST | `/api/connections` | Creates or edits (empty password + `keepPassword` = keep the old one) |
 | DELETE | `/api/connections/:id` | Deletes and closes the driver |
 | POST | `/api/connections/test` | Tests a configuration (returns the server version) |
@@ -221,7 +225,7 @@ Two copies of the same algorithm: the editor's (TS, to find the statement under 
 
 - **State**: all shared state lives in `App.vue` (refs) and goes down through props; components send events up (`run`, `context`, `open-table`, `reload`, `saved`…). No store.
 - **Browser persistence** (`localStorage`, prefix `webgrip.`): theme, current connection, database/schema per connection, editor tabs per connection (`tabs.<id>`: name and text of each tab, active tab; the old `sql.<id>` becomes the first tab), editor height, max rows.
-- **Editor tabs**: `App.vue` holds the current connection's tabs (`tabs.ts`) and each tab's results, in memory only. `SqlEditor` receives the tab id (`docId`) and keeps one Monaco model per tab: text, undo history, cursor and scroll belong to each tab. A run stores its results in the tab that started it, even if the user has switched to another one meanwhile. All runs go through the same database session, one at a time.
+- **Editor tabs**: `App.vue` holds the current connection's tabs (`tabs.ts`), saved on the server (`data/editors.json`) after a short pause and on page unload, so they survive a reload and a restart of the desktop app (whose port changes at each launch). Each tab's results stay in memory only. `SqlEditor` receives the tab id (`docId`) and keeps one Monaco model per tab: text, undo history, cursor and scroll belong to each tab. A run stores its results in the tab that started it, even if the user has switched to another one meanwhile. All runs go through the same database session, one at a time.
 - **Execution flow**: `SqlEditor` emits `run({ sql, offset })` (selection, statement under the cursor or whole script) → `App.vue` calls `/query` with the current database and schema → `ResultPanel` shows one tab per result and opens the first error if there is one.
 - **Tree** (`DbTree.vue`): nodes loaded when opened, rendered flat (computed indentation) to stay light; a click on a database/schema changes the editor's context, a double-click on a table appends and runs `SELECT * … LIMIT n`.
 - **Plans**: each driver's `plan_of(columns, rows)` (`server/src/drivers/<engine>/plan.rs`) recognizes a plan by its single cell (Postgres: `QUERY PLAN` json; MySQL/MariaDB: `EXPLAIN` / `ANALYZE` JSON or `->` tree) and normalizes it into the shared `Plan` type (`shared/types.ts`): title, details, estimated / actual rows over all loops, cost, inclusive and exclusive time. Postgres times and costs are inclusive (exclusive = node − children); MySQL/MariaDB JSON gives each table or sort its own figures and the query block its total, so containers are rolled up from their children. `PlanView.vue` switches between this tree and the raw output (JSON indented), the choice kept in `localStorage`. The bars show each node's exclusive share of the total; a ×10 gap between actual and estimated rows is flagged (except a shortfall under a LIMIT).

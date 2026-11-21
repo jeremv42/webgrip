@@ -737,6 +737,34 @@ async fn chat_history_saves_lists_searches_and_restores_conversations() {
     }
 }
 
+#[tokio::test]
+async fn editor_tabs_are_saved_per_connection_on_the_server_and_dropped_with_it() {
+    let api = start(Setup::default()).await;
+    let c = api.save_conn(json!({ "user": "bob" })).await;
+    let id = c["id"].as_str().unwrap().to_string();
+    let other = api.save_conn(json!({ "user": "ann" })).await["id"].as_str().unwrap().to_string();
+    let url = format!("/editors/{id}");
+    assert_eq!(api.get(&url).await, (StatusCode::OK, Value::Null));
+
+    let state = json!({ "tabs": [{ "id": "a", "name": "Console 1", "sql": "select 1", "db": "shop", "schema": null }, { "id": "b", "name": "Console 2", "sql": "", "db": null, "schema": null }], "active": "b" });
+    assert_eq!(api.call(Method::PUT, &url, Some(state.clone())).await, (StatusCode::OK, json!({ "ok": true })));
+    api.call(Method::PUT, &format!("/editors/{other}"), Some(json!({ "tabs": [{ "id": "z" }], "active": "z" }))).await;
+    assert_eq!(api.get(&url).await, (StatusCode::OK, state.clone()));
+    assert!(api.data_file.with_file_name("editors.json").exists());
+
+    // a refused save keeps the previous tabs
+    assert_eq!(api.call(Method::PUT, &url, Some(json!({ "tabs": [], "active": "x" }))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(api.call(Method::PUT, &url, Some(json!({ "tabs": [{ "name": "no id" }], "active": "x" }))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(api.call(Method::PUT, &format!("/editors/{id}"), Some(json!("text"))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(api.call(Method::PUT, "/editors/nope", Some(state.clone())).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(api.get(&url).await, (StatusCode::OK, state));
+
+    // deleting a connection drops its tabs, the others stay
+    api.call(Method::DELETE, &format!("/connections/{id}"), None).await;
+    assert_eq!(api.get(&url).await.1, Value::Null);
+    assert_eq!(api.get(&format!("/editors/{other}")).await.1, json!({ "tabs": [{ "id": "z" }], "active": "z" }));
+}
+
 // ---------------- the desktop app's server ----------------
 
 #[tokio::test]
