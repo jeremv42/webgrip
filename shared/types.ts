@@ -244,3 +244,32 @@ export type ChatEvent =
   | { type: 'tool'; id: string; name: string; input: Record<string, unknown> }
   | { type: 'tool_result'; id: string; text: string; error: boolean }
   | { type: 'done'; error?: string }
+
+export type ChatPart =
+  | { kind: 'text'; text: string }
+  | { kind: 'tool'; id: string; name: string; input: Record<string, unknown>; result?: string; error?: boolean }
+
+export type ChatMessage = { role: 'user'; text: string } | { role: 'assistant'; parts: ChatPart[]; done: boolean; error?: string }
+
+// One saved conversation, as listed by GET /api/chat/history (most recent first)
+export interface ChatHistoryItem {
+  id: string
+  connId: string
+  connName: string
+  title: string
+  // milliseconds since the Unix epoch
+  updatedAt: number
+  messageCount: number
+}
+
+// One saved conversation, to restore it (GET /api/chat/history/:id)
+export interface ChatHistoryRecord {
+  id: string
+  connId: string
+  connName: string
+  // the Claude Code session to resume (--resume)
+  sessionId?: string
+  title: string
+  updatedAt: number
+  messages: ChatMessage[]
+}

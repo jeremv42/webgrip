@@ -4,6 +4,7 @@
 pub mod app;
 pub mod auth;
 pub mod chat;
+pub mod chat_history;
 pub mod chat_text;
 pub mod describe;
 pub mod desktop;

@@ -656,6 +656,81 @@ async fn chat_validates_the_request() {
     assert_eq!(api.post("/c/nope/chat", json!({ "message": "hi" })).await.0, StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn chat_history_saves_lists_searches_and_restores_conversations() {
+    let (api, id, _) = chat_api(true).await;
+    let (first, second) = ("11111111-0000-4000-8000-000000000001", "11111111-0000-4000-8000-000000000002");
+    let session = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let messages = json!([
+        { "role": "user", "text": "How many orders?\nthe whole year" },
+        { "role": "assistant", "parts": [
+            { "kind": "tool", "id": "t", "name": "run_query", "input": { "sql": "select count(*) from orders" }, "result": "42" },
+            { "kind": "text", "text": "About 42." },
+        ], "done": true },
+    ]);
+    let (status, saved) = api
+        .call(Method::PUT, &format!("/chat/history/{first}"), Some(json!({ "connId": id, "sessionId": session, "messages": messages })))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        saved,
+        json!({ "id": first, "connId": id, "connName": "demo", "title": "How many orders?", "updatedAt": saved["updatedAt"], "messageCount": 2 })
+    );
+
+    // saved after, so listed first
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    api.call(
+        Method::PUT,
+        &format!("/chat/history/{second}"),
+        Some(json!({ "connId": id, "messages": [{ "role": "user", "text": "List customers" }] })),
+    )
+    .await;
+    let ids = |v: Value| v.as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(ids(api.get("/chat/history").await.1), vec![second, first]);
+
+    // searched in the titles, the messages, the SQL and the results of the tools
+    assert_eq!(ids(api.get("/chat/history?q=ORDERS").await.1), vec![first]);
+    assert_eq!(ids(api.get("/chat/history?q=about%2042").await.1), vec![first]);
+    assert_eq!(ids(api.get("/chat/history?q=count(*)").await.1), vec![first]);
+    assert_eq!(ids(api.get("/chat/history?q=customers").await.1), vec![second]);
+    assert!(ids(api.get("/chat/history?q=nothing").await.1).is_empty());
+
+    // restored with its messages and its Claude session
+    let (status, rec) = api.get(&format!("/chat/history/{first}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rec["sessionId"], json!(session));
+    assert_eq!(rec["messages"], messages);
+
+    // saving again replaces the conversation
+    let replaced = json!([{ "role": "user", "text": "And today?" }]);
+    api.call(Method::PUT, &format!("/chat/history/{first}"), Some(json!({ "connId": id, "messages": replaced }))).await;
+    assert_eq!(api.get(&format!("/chat/history/{first}")).await.1["messages"], replaced);
+    assert_eq!(api.get("/chat/history").await.1.as_array().unwrap().len(), 2);
+
+    // refused: a bad id, no message, a session that is not a UUID, an unknown connection, an unknown conversation
+    let put = |url: &str, body: Value| {
+        let (api, url) = (&api, url.to_string());
+        async move { api.call(Method::PUT, &url, Some(body)).await.0 }
+    };
+    assert_eq!(put("/chat/history/--x", json!({ "connId": id, "messages": replaced })).await, StatusCode::BAD_REQUEST);
+    assert_eq!(put(&format!("/chat/history/{second}"), json!({ "connId": id, "messages": [] })).await, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        put(&format!("/chat/history/{second}"), json!({ "connId": id, "sessionId": "--help", "messages": replaced })).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(put(&format!("/chat/history/{second}"), json!({ "connId": "nope", "messages": replaced })).await, StatusCode::NOT_FOUND);
+    assert_eq!(api.get("/chat/history/11111111-0000-4000-8000-0000000000ff").await.0, StatusCode::NOT_FOUND);
+
+    // next to the connections file, readable by its owner only
+    let file = api.data_file.with_file_name("chat-history.json");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("And today?"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
 // ---------------- the desktop app's server ----------------
 
 #[tokio::test]

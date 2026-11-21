@@ -1,18 +1,26 @@
 // Chat with Claude: the conversation model, built from the API's events, and the Markdown rendering of answers.
 import { Marked, type Tokens } from 'marked'
 import DOMPurify from 'dompurify'
-import type { ChatEvent, StatementResult } from '../../shared/types.ts'
+import type { ChatEvent, ChatMessage, ChatPart, StatementResult } from '../../shared/types.ts'
 import { toTsv } from './grid.ts'
 
-export type ChatPart =
-  | { kind: 'text'; text: string }
-  | { kind: 'tool'; id: string; name: string; input: Record<string, unknown>; result?: string; error?: boolean }
-
-export type ChatMessage = { role: 'user'; text: string } | { role: 'assistant'; parts: ChatPart[]; done: boolean; error?: string }
+export type { ChatMessage, ChatPart }
 
 export interface Conversation {
+  // the saved conversation (server history) this one is part of
+  historyId?: string
   sessionId?: string
   messages: ChatMessage[]
+}
+
+// A new id for a saved conversation (a UUID v4). crypto.randomUUID only exists in secure contexts (https or localhost),
+// and the app is also served over plain http (Tailscale).
+export function newId() {
+  const b = crypto.getRandomValues(new Uint8Array(16))
+  b[6] = (b[6] & 0x0f) | 0x40
+  b[8] = (b[8] & 0x3f) | 0x80
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
 }
 
 // Kept in localStorage per connection: the last messages are enough to read back the conversation

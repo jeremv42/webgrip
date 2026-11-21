@@ -11,7 +11,7 @@
 - [ ] History of executed queries: search, insert back into the editor
 - [ ] Favorite queries / scripts saved on the server
 - [ ] Show that a transaction is open (`BEGIN` without `COMMIT`), with Commit and Rollback buttons
-- [ ] One-click `EXPLAIN` / `EXPLAIN ANALYZE`, with a readable plan view
+- [x] One-click `EXPLAIN` / `EXPLAIN ANALYZE`, with a readable plan view
 - [ ] Query parameters prompted at run time: `:param`, `$1` and `?`
 
 ## Results
@@ -27,7 +27,7 @@
 ## Tree and metadata
 
 - [ ] Indexes, foreign keys, triggers, sequences and functions in the tree
-- [ ] Show a table's DDL (`CREATE TABLE …`) from the tree
+- [ ] Show a table's DDL (`CREATE TABLE …`) from the tree, open a console with it
 - [ ] Right-click menu on the selected databases in the tree, with at least: drop (confirmation modal), export (SQL file written by streaming)
 - [ ] Automatically refresh the tree and the completion cache after DDL (`CREATE`, `ALTER`, `DROP`…)
 
@@ -40,6 +40,13 @@
 ## Assistant
 
 - [x] Chat with Claude through the server's Claude Code CLI (`WEBGRIP_CHAT`), structure-only tools, `run_query` opt-in (`WEBGRIP_CHAT_RUN_QUERY`), attach a result by hand
+- [x] History of previous chat sessions: list, search, restore a session
+
+## Settings
+
+- [ ] Settings UI: enable/disable Claude assistant, model selection, theme (light/dark/auto)
+- [ ] Settings storage: save to backend, persist across sessions
+- [ ] Replace `.env` feature flags with settings values
 
 ## Engineering and maintenance
 

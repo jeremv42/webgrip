@@ -50,6 +50,7 @@
       <div class="chat-resizer" title="Drag to resize" @mousedown="startChatResize" />
       <ChatPanel
         :conn-id="connId"
+        :conn-ids="connections.map((c) => c.id)"
         :db="db"
         :schema="schema"
         :has-schemas="!!info?.hasSchemas"
@@ -58,6 +59,7 @@
         @insert="insertSql"
         @close="chatOpen = false"
         @error="notify"
+        @select-connection="connId = $event"
       />
     </v-navigation-drawer>
 

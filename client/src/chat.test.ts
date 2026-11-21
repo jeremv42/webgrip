@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
 import DOMPurify from 'dompurify'
-import { applyEvent, attachText, renderMarkdown, toolLabel, type Conversation } from './chat.ts'
+import { applyEvent, attachText, newId, renderMarkdown, toolLabel, type Conversation } from './chat.ts'
 
 describe('applyEvent', () => {
   it('builds the answer from the stream', () => {
@@ -87,5 +87,13 @@ describe('attachText', () => {
     expect(attachText({ ...base, kind: 'error', error: { message: 'boom', hint: 'try again' } })).toBe(
       'Error of:\n```sql\nselect * from t\n```\nboom\nHint: try again',
     )
+  })
+})
+
+describe('newId', () => {
+  it('makes UUID v4 strings, different each time', () => {
+    const ids = Array.from({ length: 50 }, newId)
+    for (const id of ids) expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    expect(new Set(ids).size).toBe(ids.length)
   })
 })

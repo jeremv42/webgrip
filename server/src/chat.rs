@@ -3,6 +3,7 @@
 // API on /mcp to the CLI process, behind a token valid while that process runs.
 
 use crate::app::{write_private, Shared};
+use crate::chat_history::History;
 use crate::chat_text::{cap, describe_for_chat, to_events, to_tsv, MAX_TEXT, SERVER};
 use crate::drivers::Driver;
 use crate::error::Error;
@@ -45,12 +46,19 @@ struct Scope {
 pub struct Chat {
     opts: ChatOptions,
     dir: PathBuf,
+    // the saved conversations (chat_history.rs)
+    pub history: History,
     scopes: Mutex<HashMap<String, Scope>>, // token -> scope, while its CLI process runs
 }
 
 const DEFAULT_ROWS: f64 = 100.0;
 const MAX_ROWS: f64 = 1000.0;
 static UUID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").unwrap());
+
+// A Claude Code session id (a UUID): what `--resume` takes
+pub fn is_session_id(s: &str) -> bool {
+    UUID.is_match(s)
+}
 
 const QUERY_RULE_ON: &str = "- Your tools only reach that connection: list_databases, list_tables, describe_schema, run_query. Look at the real structure before writing a query that depends on it rather than guessing names. run_query is read-only (one statement, read-only transaction rolled back, 30 s limit, rows capped): use it to check a query, look at sample values or answer a question about the data. Keep result sets small (LIMIT, aggregates).";
 const QUERY_RULE_OFF: &str = "- Your tools only reach that connection's structure: list_databases, list_tables, describe_schema. Look at the real structure before writing a query rather than guessing names. You cannot read any data (this is deliberate: the data may be private). When you need some, write the query and ask the user to run it; they may attach its result to their next message, or describe it. Never ask for more data than the question needs.";
@@ -174,8 +182,8 @@ async fn call_tool(d: &dyn Driver, scope: &Scope, name: &str, args: &Value, run_
 }
 
 impl Chat {
-    pub fn new(opts: ChatOptions, dir: PathBuf) -> Self {
-        Chat { opts, dir, scopes: Mutex::new(HashMap::new()) }
+    pub fn new(opts: ChatOptions, dir: PathBuf, history: History) -> Self {
+        Chat { opts, dir, history, scopes: Mutex::new(HashMap::new()) }
     }
 
     pub fn run_query(&self) -> bool {
@@ -269,7 +277,7 @@ pub async fn chat(State(state): State<Shared>, Path(conn_id): Path<String>, body
     }
     let session_id = match body.get("sessionId") {
         None => None,
-        Some(Value::String(s)) if UUID.is_match(s) => Some(s.clone()),
+        Some(Value::String(s)) if is_session_id(s) => Some(s.clone()),
         Some(_) => return bad(StatusCode::BAD_REQUEST, "Invalid session id"),
     };
 

@@ -2,6 +2,7 @@
 
 use crate::auth::{logout_cookie, Attempt, Auth};
 use crate::chat::{Chat, ChatOptions};
+use crate::chat_history::{self, History};
 use crate::describe::to_markdown;
 use crate::drivers::{default_driver, Driver};
 use crate::error::Error;
@@ -205,7 +206,10 @@ pub fn create_app(opts: AppOptions) -> Result<(Router, Shared), String> {
         connections: RwLock::new(vec![]),
         drivers: Mutex::new(HashMap::new()),
         make_driver: opts.make_driver.unwrap_or_else(|| Arc::new(default_driver)),
-        chat: opts.chat.map(|c| Chat::new(c, opts.data_file.parent().unwrap_or(std::path::Path::new(".")).join("chat"))),
+        chat: opts.chat.map(|c| {
+            let data = opts.data_file.parent().unwrap_or(std::path::Path::new("."));
+            Chat::new(c, data.join("chat"), History::new(data.join("chat-history.json")))
+        }),
         port: OnceLock::new(),
     });
     let loaded = state.load()?;
@@ -233,7 +237,11 @@ pub fn create_app(opts: AppOptions) -> Result<(Router, Shared), String> {
     }
     if state.chat.is_some() {
         // outside /api (never proxied to the browser): the chat's database tools, for the Claude Code process only (token)
-        api = api.route("/mcp", any(crate::chat::mcp)).route("/api/c/{id}/chat", post(crate::chat::chat));
+        api = api
+            .route("/mcp", any(crate::chat::mcp))
+            .route("/api/c/{id}/chat", post(crate::chat::chat))
+            .route("/api/chat/history", get(chat_history::list))
+            .route("/api/chat/history/{id}", get(chat_history::get).put(chat_history::save));
     }
     let router = api
         .layer(middleware::from_fn_with_state(state.clone(), guard))

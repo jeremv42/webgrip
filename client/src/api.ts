@@ -54,6 +54,7 @@ export const qs = (params?: Params) => {
 export const api = {
   get: <T>(url: string, params?: Params) => request<T>('GET', url + qs(params)),
   post: <T>(url: string, body?: unknown) => request<T>('POST', url, body || {}),
+  put: <T>(url: string, body?: unknown) => request<T>('PUT', url, body || {}),
   del: <T>(url: string) => request<T>('DELETE', url),
 }
 

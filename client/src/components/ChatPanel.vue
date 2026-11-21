@@ -6,6 +6,14 @@
       <span class="text-caption text-medium-emphasis text-truncate ml-1">{{ where }}</span>
       <v-spacer />
       <v-btn
+        icon="mdi-history"
+        size="small"
+        variant="text"
+        title="History of the conversations"
+        :disabled="busy"
+        @click="historyOpen = true"
+      />
+      <v-btn
         icon="mdi-plus-circle-outline"
         size="small"
         variant="text"
@@ -94,17 +102,21 @@
         </template>
       </v-textarea>
     </div>
+    <ChatHistory v-model="historyOpen" :conn-ids="connIds" @restore="restore" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { copyText, postStream, store } from '../api.ts'
-import { applyEvent, attachText, MAX_KEPT, renderMarkdown, toolLabel, type ChatMessage, type Conversation } from '../chat.ts'
-import type { ChatEvent, ChatRequest, StatementResult } from '../../../shared/types.ts'
+import { api, copyText, postStream, store } from '../api.ts'
+import { applyEvent, attachText, MAX_KEPT, newId, renderMarkdown, toolLabel, type ChatMessage, type Conversation } from '../chat.ts'
+import ChatHistory from './ChatHistory.vue'
+import type { ChatEvent, ChatHistoryRecord, ChatRequest, StatementResult } from '../../../shared/types.ts'
 
 const props = defineProps<{
   connId: string | null
+  // the connections that still exist (a conversation of another one cannot be restored)
+  connIds: string[]
   db: string | null
   schema: string | null
   hasSchemas: boolean
@@ -113,12 +125,13 @@ const props = defineProps<{
   // the result shown in the result panel, which the user may attach
   result?: StatementResult
 }>()
-const emit = defineEmits<{ insert: [sql: string]; close: []; error: [e: unknown] }>()
+const emit = defineEmits<{ insert: [sql: string]; close: []; error: [e: unknown]; 'select-connection': [id: string] }>()
 
 // replaced (not mutated) when the connection changes: a running answer keeps writing to its own conversation
 const conv = ref<Conversation>({ messages: [] })
 const draft = ref('')
 const busy = ref(false)
+const historyOpen = ref(false)
 const scroller = ref<HTMLElement>()
 let abort: AbortController | null = null
 let stick = true // follow the end of the conversation, unless the user scrolled up
@@ -136,7 +149,39 @@ function load(id: string | null) {
   scrollDown()
 }
 function persist(id: string | null, c: Conversation) {
-  if (id) store.set(key(id), { sessionId: c.sessionId, messages: c.messages.slice(-MAX_KEPT) })
+  if (id) store.set(key(id), { historyId: c.historyId, sessionId: c.sessionId, messages: c.messages.slice(-MAX_KEPT) })
+}
+
+// The whole conversation goes to the server's history after each answer (it survives the browser, unlike localStorage)
+async function saveHistory(connId: string, c: Conversation) {
+  if (!c.historyId) return
+  try {
+    await api.put(`/chat/history/${c.historyId}`, { connId, sessionId: c.sessionId, messages: c.messages })
+  } catch (e) {
+    emit('error', e)
+  }
+}
+
+// Opens a saved conversation: in this connection, or after switching to its one (the connection's stored conversation)
+async function restore(historyId: string) {
+  historyOpen.value = false
+  let rec: ChatHistoryRecord
+  try {
+    rec = await api.get<ChatHistoryRecord>(`/chat/history/${historyId}`)
+  } catch (e) {
+    emit('error', e)
+    return
+  }
+  const restored: Conversation = { historyId: rec.id, sessionId: rec.sessionId, messages: rec.messages }
+  for (const m of restored.messages) if (m.role === 'assistant') m.done = true
+  if (rec.connId === props.connId) {
+    conv.value = restored
+    persist(rec.connId, restored)
+    scrollDown()
+  } else {
+    persist(rec.connId, restored)
+    emit('select-connection', rec.connId)
+  }
 }
 watch(
   () => props.connId,
@@ -165,6 +210,7 @@ async function send() {
   busy.value = true
   stick = true
   const c = conv.value
+  c.historyId ??= newId()
   c.messages.push({ role: 'user', text: message })
   c.messages.push({ role: 'assistant', parts: [], done: false })
   const answer = c.messages.at(-1) as Extract<ChatMessage, { role: 'assistant' }>
@@ -189,6 +235,7 @@ async function send() {
     busy.value = false
     abort = null
     persist(id, c)
+    void saveHistory(id, c)
   }
 }
 
