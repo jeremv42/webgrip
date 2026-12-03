@@ -56,7 +56,7 @@ fn find_claude() -> Option<String> {
     dirs.into_iter().map(|d| d.join(name)).find(|f| is_executable(f)).map(|f| f.to_string_lossy().into_owned())
 }
 
-fn is_executable(f: &Path) -> bool {
+pub fn is_executable(f: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(f) else { return false };
     #[cfg(unix)]
     {

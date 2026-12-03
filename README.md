@@ -18,6 +18,13 @@ Runs as a web app (behind Vite) or as a desktop app (Tauri).
 - Columns: drag a header's edge to resize, double-click it to fit the content (up to 800 px)
 - Cell editing when the rows come from one table with its primary key in the result: double-click to edit (Shift+double-click: full editor, NULL), changes stay pending until **Save**, which runs the `UPDATE`s in one transaction (inside yours if one is open)
 - One dedicated session per database for the editor (`BEGIN`/`SET`/temporary tables persist between runs); Cancel button (`pg_cancel_backend` / `KILL QUERY`)
+- **Export / import** (right click on a database, or a Postgres schema, in the tree), with the engine's own tools run on
+  the server: `pg_dump` / `pg_restore` / `psql`, `mariadb-dump` (or `mysqldump`) / `mariadb` (or `mysql`), `sqlite3`.
+  Export options: structure and data, structure only (DDL) or data only; Postgres: SQL script or custom archive, COPY or
+  INSERT, `--clean`, `--create`, `--no-owner`, `--no-privileges`; MariaDB/MySQL: DROP TABLE, CREATE DATABASE, routines,
+  events, triggers, INSERT forms, consistent snapshot. Import: an SQL script, or a Postgres custom archive (detected),
+  in one transaction or not, stopping at the first error or not. The tools must be installed on the server (`pg_dump`
+  must be at least the server's version); `WEBGRIP_TOOLS_DIR` points to their folder when they are not found
 - Row limit (100 to 20,000): extra rows are never loaded (cursor on Postgres, streaming on MariaDB)
 - **Chat with Claude** (optional, `WEBGRIP_CHAT=1`): a right-hand panel backed by the Claude Code CLI installed and logged in
   on the server (no API key: it uses that account). Claude has no shell or file access, only the selected connection's
@@ -35,7 +42,8 @@ npm run dev                      # Vite (hot reload) + the API (cargo run: resta
 npm run build && npm start       # release build of the API + vite preview of the SPA, port 5180
 ```
 
-Needs Node (the front end's tooling) and Rust (https://rustup.rs) for the API.
+Needs Node (the front end's tooling) and Rust (https://rustup.rs) for the API. Export / import need the database's
+client tools on the server (`postgresql-client`, `mariadb-client` or `mysql-client`, `sqlite3`).
 
 ## Desktop app
 

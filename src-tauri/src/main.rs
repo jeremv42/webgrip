@@ -7,8 +7,10 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::OnceLock;
+use tauri::webview::DownloadEvent;
 use tauri::{Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 // Shows an error on the start page
@@ -18,6 +20,19 @@ fn show_error(window: &WebviewWindow, message: &str) {
         "(() => {{ const s = document.getElementById('status'); \
          if (s) {{ s.className = 'error'; s.textContent = {text} }} else alert({text}) }})()"
     ));
+}
+
+// Where a download is saved: the Downloads folder, under a name not taken yet ("name (2).sql")
+fn free_path(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    (2..).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|p| !p.exists()).unwrap()
 }
 
 fn main() {
@@ -34,6 +49,17 @@ fn main() {
                     url.scheme() == "tauri"
                         || url.host_str() == Some("tauri.localhost")
                         || allowed.get().is_some_and(|o| url.origin().ascii_serialization() == *o)
+                })
+                // database exports (GET /api/exports/…) go to the Downloads folder
+                .on_download(|webview, event| {
+                    if let DownloadEvent::Requested { destination, .. } = event {
+                        let name = destination.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "export.sql".into());
+                        match webview.path().download_dir() {
+                            Ok(dir) => *destination = free_path(&dir, &name),
+                            Err(_) => return false,
+                        }
+                    }
+                    true
                 })
                 .build()?;
 

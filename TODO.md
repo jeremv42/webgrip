@@ -28,7 +28,8 @@
 
 - [ ] Indexes, foreign keys, triggers, sequences and functions in the tree
 - [ ] Show a table's DDL (`CREATE TABLE …`) from the tree, open a console with it
-- [ ] Right-click menu on the selected databases in the tree, with at least: drop (confirmation modal), export (SQL file written by streaming)
+- [x] Right-click menu on a database / schema in the tree: export and import with pg_dump / pg_restore / psql (mysqldump / mysql, sqlite3), options in a modal
+- [ ] Drop a database / schema from the right-click menu (confirmation modal)
 - [ ] Automatically refresh the tree and the completion cache after DDL (`CREATE`, `ALTER`, `DROP`…)
 
 ## Engines and connections

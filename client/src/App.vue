@@ -27,6 +27,7 @@
             :info="info"
             :db="db"
             :schema="schema"
+            :dialect="conn?.type"
             @context="setContext"
             @open-table="openTable"
             @reload="loadInfo"

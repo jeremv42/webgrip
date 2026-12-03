@@ -39,6 +39,7 @@ webgrip/
 │   │   ├── auth.rs            Password, signed session cookie
 │   │   ├── vault.rs           AES-256-GCM encryption of the connections file
 │   │   ├── editors.rs         SQL editor tabs of each connection, saved in data/editors.json (not encrypted)
+│   │   ├── dump.rs            Export / import with pg_dump, pg_restore, psql, mysqldump, mysql, sqlite3
 │   │   ├── describe.rs        Structure export as Markdown (to paste into a chat, and the chat's describe_schema tool)
 │   │   ├── chat.rs            Chat with Claude: runs the Claude Code CLI, serves its database tools over MCP (/mcp)
 │   │   ├── chat_text.rs       The chat's text: TSV results, schema within a budget, CLI stream → events
@@ -81,7 +82,8 @@ webgrip/
 │       ├── components/
 │       │   ├── LoginDialog.vue        Password prompt (shown as soon as a request gets a 401)
 │       │   ├── ConnectionDialog.vue   Create / edit / test / delete a connection
-│       │   ├── DbTree.vue             Tree databases → schemas → tables → columns (loaded on demand)
+│       │   ├── DbTree.vue             Tree databases → schemas → tables → columns (loaded on demand), right-click menu
+│       │   ├── DumpDialog.vue         Export / import of a database or schema: options, upload progress, the tool's output
 │       │   ├── EditorTabs.vue         Editor tab bar (add, rename, close)
 │       │   ├── SqlEditor.vue          Monaco wrapper (v-model, one model per tab, Ctrl+Enter, Ctrl+Shift+Enter) and completion
 │       │   ├── ResultPanel.vue        One tab per executed statement (rows, plan, command, error, skipped)
@@ -164,6 +166,9 @@ Tauri window (system webview) ──► webgrip-server (same process) 127.0.0.1:
 | POST | `/api/c/:id/rows` | `{ db, schema, sql, offset, count }` → `{ rows, truncated, total? }`: rows after the row limit (read-only statements only, `count` ≤ 100,000) |
 | POST | `/api/c/:id/save` | `{ db, schema, target: { schema, table }, changes: [{ key, set }] }` → `{ updated }`: edited rows (see Cell editing) |
 | POST | `/api/c/:id/cancel` | `{ db }`: cancels the running query |
+| POST | `/api/c/:id/export` | `{ db, schema?, content, format, …options, filename }` → `{ token, name, size, output }`: runs the dump tool into a private file (see Export and import) |
+| GET | `/api/exports/:token` | Sends that file once as an attachment, then deletes it (404 afterwards; deleted after 15 min if never fetched) |
+| POST | `/api/c/:id/import?db=&schema=&format=&…options` | Body: the file, streamed (no size limit) into `psql` / `pg_restore` / `mysql` / `sqlite3` → `{ ok, output }` |
 | GET | `/api/features` | `{ chat, chatRunQuery, desktop }`: what the server enables |
 | GET | `/api/desktop-login?token=` | Desktop app only: the launch token → session cookie, then `303` to `/` |
 | POST | `/api/c/:id/chat` | `{ message, sessionId?, db, schema }` → NDJSON stream of `ChatEvent` (only with `WEBGRIP_CHAT`, see Chat) |
@@ -204,6 +209,14 @@ Specifics:
 ```
 
 Rows are arrays (not objects) to support duplicate column names. `start`/`end` are the statement's positions in the text sent: the front end uses them, with `error.position`, to place the cursor on the error.
+
+## Export and import (`dump.rs`, `DumpDialog.vue`)
+
+- Right click on a database (or a Postgres schema) in the tree → **Export…** / **Import…**: a modal with the options, which are remembered per engine (`localStorage`).
+- The server runs the engine's own tools, found in `WEBGRIP_TOOLS_DIR`, `PATH`, `/usr/lib/postgresql/<newest>/bin`, then Homebrew's libpq / mysql-client folders. The connection's settings go to them without touching the command line for secrets: Postgres through `PG*` variables (`PGPASSWORD`, `PGSSLMODE` = disable / require / verify-full, `PGSSLROOTCERT` = the CA file or `system`, `PGSSLCERT` / `PGSSLKEY`) and the database as `--dbname=dbname='…'`; MariaDB/MySQL with `--no-defaults`, `MYSQL_PWD` and the TLS flags of the client found (MariaDB's `--ssl` / `--ssl-verify-server-cert`, MySQL's `--ssl-mode`). An SSH tunnel is opened for the duration of the run; for Postgres, `PGHOSTADDR` dials it while TLS still checks the real host name.
+- **Export**: `pg_dump` (`--format=plain|custom`, `--schema-only` / `--data-only`, `--schema="<name>"` for a schema, `--clean --if-exists`, `--create`, `--no-owner`, `--no-privileges`, `--inserts` / `--column-inserts`), `mariadb-dump` / `mysqldump` (`--no-data` / `--no-create-info`, `--single-transaction`, `--routines`, `--events`, `--triggers`, `--complete-insert`, `--skip-extended-insert`, `--databases`), `sqlite3 -readonly` (`.dump`, `.schema`, `.dump --data-only`). The output goes to a file of `data/exports/` (mode 600, folder emptied at startup); the modal then downloads it through a link, and the server deletes it once sent. A failure returns the tool's stderr (a `pg_dump` older than the server gets a hint).
+- **Import**: the browser uploads the file (XMLHttpRequest, for the progress bar) and the server streams it into the tool's standard input: `psql --no-psqlrc --quiet` (results thrown away, `ON_ERROR_STOP=1`, `--single-transaction`; for a schema, `PGOPTIONS=-c search_path=<schema>`), `pg_restore` for a custom archive (detected by its `PGDMP` header in the browser), `mariadb` / `mysql` (`--force` when not stopping on errors), `sqlite3 -bail`. If the upload breaks off, the tool is killed before its input is closed, so it never runs a truncated script as a whole one. The answer carries the tool's output (first 64 KB); the tree reloads the node.
+- **Desktop app**: `on_download` saves the file to the Downloads folder (` (2)` added when the name is taken).
 
 ## SQL splitting (`shared/splitSql.ts`, `server/src/sql.rs`)
 

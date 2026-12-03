@@ -5,6 +5,8 @@ let unauthorized = () => {}
 export const onUnauthorized = (fn: () => void) => {
   unauthorized = fn
 }
+// For requests not made through `request` (uploads, downloads)
+export const notifyUnauthorized = () => unauthorized()
 
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch('/api' + url, {

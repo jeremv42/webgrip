@@ -54,6 +54,8 @@ pub struct AppState {
     pub editors: Editors,
     // the port the API listens on (the chat's MCP endpoint is reached there)
     pub port: OnceLock<u16>,
+    // dumps waiting to be downloaded
+    pub exports: crate::dump::Exports,
 }
 
 pub type Shared = Arc<AppState>;
@@ -251,6 +253,7 @@ pub fn create_app(opts: AppOptions) -> Result<(Router, Shared), String> {
         chat: opts.chat.map(|c| Chat::new(c, data.join("chat"), History::new(data.join("chat-history.json")))),
         editors: Editors::new(data.join("editors.json")),
         port: OnceLock::new(),
+        exports: crate::dump::Exports::new(data.join("exports")),
     });
     let loaded = state.load()?;
     *state.connections.write().unwrap() = loaded;
@@ -272,7 +275,11 @@ pub fn create_app(opts: AppOptions) -> Result<(Router, Shared), String> {
         .route("/api/c/{id}/query", post(query))
         .route("/api/c/{id}/rows", post(rows))
         .route("/api/c/{id}/save", post(save_rows))
-        .route("/api/c/{id}/cancel", post(cancel));
+        .route("/api/c/{id}/cancel", post(cancel))
+        .route("/api/c/{id}/export", post(crate::dump::export))
+        // the uploaded file is streamed to the tool, whatever its size
+        .route("/api/c/{id}/import", post(crate::dump::import).layer(DefaultBodyLimit::disable()))
+        .route("/api/exports/{token}", get(crate::dump::download));
     if state.desktop {
         api = api.route("/api/desktop-login", get(desktop_login));
     }
